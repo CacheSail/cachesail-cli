@@ -1,0 +1,74 @@
+version: 2
+
+project_name: cachesail
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: cachesail
+    main: ./cmd/cachesail
+    binary: cachesail
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}} -X main.commit={{.ShortCommit}}
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+
+archives:
+  - id: default
+    ids:
+      - cachesail
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+homebrew_casks:
+  - name: cachesail
+    binaries:
+      - cachesail
+    directory: Casks
+    homepage: "https://cachesail.com"
+    description: "Zero-key container port-forwarding and interactive PTY shell CLI for CacheSail"
+    repository:
+      owner: CacheSail
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    commit_author:
+      name: cachesail-bot
+      email: bot@cachesail.com
+    commit_msg_template: "chore(cask): update {{ .ProjectName }} to {{ .Tag }}"
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/cachesail"]
+          end
