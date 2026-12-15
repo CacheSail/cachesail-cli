@@ -1,0 +1,10 @@
+# Compiled binaries & release artifacts
+bin/
+dist/
+*.exe
+*.test
+*.out
+
+# OS artifacts
+.DS_Store
+Thumbs.db
