@@ -687,3 +687,120 @@ func cmdSites(args []string) error {
 	}
 	return nil
 }
+
+func cmdDelete(args []string) error {
+	fs := flag.NewFlagSet("delete", flag.ContinueOnError)
+	apiURL := fs.String("api-url", "", "Control Plane API base URL")
+	autoApprove := fs.Bool("auto-approve", false, "Skip typing the resource name to confirm")
+	noWait := fs.Bool("no-wait", false, "Return immediately without waiting for async decommission")
+	boolFlags := map[string]bool{"auto-approve": true, "no-wait": true}
+	if err := fs.Parse(reorderFlagsFirst(args, boolFlags)); err != nil {
+		return err
+	}
+
+	rest := fs.Args()
+	if len(rest) == 0 {
+		return errors.New("usage: cachesail delete <pod.name|site.name> [--auto-approve] [--no-wait]")
+	}
+	target, err := manifest.ParseTarget(rest[0])
+	if err != nil {
+		return err
+	}
+
+	client, creds, err := requireAuthenticatedClient(*apiURL)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var resourceUUID, status string
+	if target.Kind == "pod" {
+		pods, err := client.ListPods(ctx, creds.ActiveOrg.UUID)
+		if err != nil {
+			return err
+		}
+		for _, p := range pods {
+			if p.Name == target.Name {
+				resourceUUID = p.UUID
+				status = p.Status
+				break
+			}
+		}
+	} else {
+		sites, err := client.ListSites(ctx, creds.ActiveOrg.UUID)
+		if err != nil {
+			return err
+		}
+		for _, s := range sites {
+			if s.Name == target.Name {
+				resourceUUID = s.UUID
+				status = s.Status
+				break
+			}
+		}
+	}
+
+	if resourceUUID == "" {
+		return fmt.Errorf("%s not found in active workspace %s", target.Canonical, creds.ActiveOrg.Slug)
+	}
+
+	if !*autoApprove {
+		fmt.Printf("This will permanently decommission %s (status=%s, uuid=%s) and all its compute/storage.\n",
+			target.Canonical, status, resourceUUID)
+		fmt.Printf("Type %q to confirm: ", target.Name)
+		reader := bufio.NewReader(os.Stdin)
+		ans, _ := reader.ReadString('\n')
+		if strings.TrimSpace(ans) != target.Name {
+			fmt.Println("Decommission cancelled.")
+			return nil
+		}
+	}
+
+	var res *api.DeleteResourceResult
+	if target.Kind == "pod" {
+		res, err = client.DeletePod(ctx, creds.ActiveOrg.UUID, resourceUUID)
+	} else {
+		res, err = client.DeleteSite(ctx, creds.ActiveOrg.UUID, resourceUUID)
+	}
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Triggered decommission for %s (status=%s, run=%s)\n", target.Canonical, res.Status, res.JobRunUUID)
+	if *noWait || res.JobRunUUID == "" {
+		return nil
+	}
+
+	lastStates := make(map[string]string)
+	for {
+		select {
+		case <-ctx.Done():
+			return errors.New("stopped waiting (decommission continues in background)")
+		case <-time.After(3 * time.Second):
+		}
+
+		current, err := client.GetJobRun(ctx, creds.ActiveOrg.UUID, res.JobRunUUID)
+		if err != nil {
+			return err
+		}
+		for _, task := range current.Tasks {
+			if lastStates[task.TaskKey] != task.Status {
+				lastStates[task.TaskKey] = task.Status
+				fmt.Printf("  [%s] %-16s (%s) -> %s\n", time.Now().Format("15:04:05"), task.TaskKey, task.Action, task.Status)
+			}
+		}
+
+		switch current.Status {
+		case "succeeded":
+			fmt.Printf("%s Decommissioned %s.\n", manifest.Colorize("32", "✓"), target.Canonical)
+			return nil
+		case "failed", "cancelled":
+			msg := "decommission " + current.Status
+			if current.ErrorMessage != nil && *current.ErrorMessage != "" {
+				msg += ": " + *current.ErrorMessage
+			}
+			return errors.New(msg)
+		}
+	}
+}

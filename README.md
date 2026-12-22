@@ -45,9 +45,14 @@ cachesail secrets push -f cachesail.secrets.yaml
 cachesail secrets list
 cachesail secrets pull -o cachesail.secrets.yaml
 
-# 4. Pull remote changes to resolve UI drift & deploy
+# 4. Connect a private Git repository & verify its Ed25519 Deploy Key
+cachesail repos add my-app --url git@github.com:org/my-app.git --branch main
+cachesail repos verify my-app
+
+# 5. Pull remote changes to resolve UI drift, deploy, or decommission
 cachesail pull --target pod.api
 cachesail deploy pod.api
+cachesail delete pod.api
 
 # 5. Legacy container tunnel & interactive PTY shell
 cachesail apps

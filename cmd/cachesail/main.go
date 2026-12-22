@@ -82,6 +82,8 @@ func runCLI(args []string) int {
 		err = cmdPull(rest)
 	case "deploy":
 		err = cmdDeploy(rest)
+	case "delete":
+		err = cmdDelete(rest)
 	case "pods":
 		err = cmdPods(rest)
 	case "sites":
@@ -123,9 +125,11 @@ Declarative Pods, Sites & Secrets:
   apply [-f cachesail.yaml]         Persist targeted/changed resources (--deploy to roll out)
   pull [-o cachesail.yaml]          Download canonical remote state into cachesail.yaml
   deploy <pod.name|site.name>       Deploy a target (blocks if drifted or missing secrets)
+  delete <pod.name|site.name>       Decommission a Pod or Site (async VM/disk/CDN cleanup)
   pods                              List Pods in the active organisation
   sites                             List Sites in the active organisation
-  repos                             List connected Git repositories in the active organisation
+  repos [list|add|verify|rotate-key|delete]
+                                    Connect, verify, rotate keys, or remove Git repositories
   secrets <validate|push|list|pull> Manage Workspace Secrets (cachesail.secrets.yaml)
 
 Legacy Lane Access:

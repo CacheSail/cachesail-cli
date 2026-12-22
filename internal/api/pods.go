@@ -292,6 +292,33 @@ func (c *Client) DeploySite(ctx context.Context, orgUUID, siteUUID string) (*Job
 	return &out.Run, nil
 }
 
+// DeleteResourceResult mirrors DELETE /pods/:podUuid and DELETE /sites/:siteUuid responses.
+type DeleteResourceResult struct {
+	UUID       string `json:"uuid"`
+	Status     string `json:"status"`
+	JobRunUUID string `json:"jobRunUuid"`
+}
+
+// DeletePod calls DELETE /orgs/:orgUuid/pods/:podUuid.
+func (c *Client) DeletePod(ctx context.Context, orgUUID, podUUID string) (*DeleteResourceResult, error) {
+	path := fmt.Sprintf("/orgs/%s/pods/%s", url.PathEscape(orgUUID), url.PathEscape(podUUID))
+	var out DeleteResourceResult
+	if err := c.doAuthenticatedJSON(ctx, http.MethodDelete, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// DeleteSite calls DELETE /orgs/:orgUuid/sites/:siteUuid.
+func (c *Client) DeleteSite(ctx context.Context, orgUUID, siteUUID string) (*DeleteResourceResult, error) {
+	path := fmt.Sprintf("/orgs/%s/sites/%s", url.PathEscape(orgUUID), url.PathEscape(siteUUID))
+	var out DeleteResourceResult
+	if err := c.doAuthenticatedJSON(ctx, http.MethodDelete, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // GetJobRun calls GET /orgs/:orgUuid/jobs/:runUuid.
 func (c *Client) GetJobRun(ctx context.Context, orgUUID, runUUID string) (*JobRunView, error) {
 	path := fmt.Sprintf("/orgs/%s/jobs/%s", url.PathEscape(orgUUID), url.PathEscape(runUUID))
