@@ -121,3 +121,158 @@ pods:
 		t.Fatalf("unexpected merged YAML:\n%s", out)
 	}
 }
+
+func TestExtractResourceSpecResolvesDeployJobSpec(t *testing.T) {
+	raw := []byte(`
+version: "1"
+jobs:
+  realask-deploy:
+    tasks:
+      infra:
+        action: pod.ensure_infra
+      migrate:
+        action: pod.run_once
+        needs: [infra]
+        with:
+          service: migrate
+pods:
+  realask-backend:
+    mode: stateful
+    visibility: public
+    region: australia-southeast1
+    compute:
+      tier: medium
+      disk_gb: 20
+    deploy_job: jobs.realask-deploy
+    services:
+      migrate:
+        image: alpine:3.20
+        lifecycle: one_shot
+`)
+	spec, err := ExtractResourceSpec(raw, "pod", "realask-backend")
+	if err != nil {
+		t.Fatalf("ExtractResourceSpec failed: %v", err)
+	}
+	if spec["deploy_job_spec"] == nil {
+		t.Fatal("expected deploy_job_spec to be attached")
+	}
+
+	badRaw := []byte(`
+version: "1"
+pods:
+  api:
+    deploy_job: jobs.missing
+`)
+	if _, err := ExtractResourceSpec(badRaw, "pod", "api"); err == nil {
+		t.Fatal("expected error when referenced deploy_job does not exist")
+	}
+}
+
+func TestMergeExportedTargetsPreservesReferencedJob(t *testing.T) {
+	tmp := t.TempDir()
+	localPath := filepath.Join(tmp, "cachesail.yaml")
+	if err := os.WriteFile(localPath, []byte("version: \"1\"\npods:\n  other:\n    mode: stateless\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exported := []byte(`version: "1"
+jobs:
+  api-job:
+    tasks:
+      infra:
+        action: pod.ensure_infra
+pods:
+  api:
+    mode: stateless
+    deploy_job: jobs.api-job
+`)
+	merged, err := MergeExportedTargets(localPath, exported, []Target{{Kind: "pod", Name: "api", Canonical: "pod.api"}})
+	if err != nil {
+		t.Fatalf("MergeExportedTargets failed: %v", err)
+	}
+	out := string(merged)
+	if !strings.Contains(out, "api-job:") || !strings.Contains(out, "other:") {
+		t.Fatalf("expected merged YAML to include api-job and other, got:\n%s", out)
+	}
+}
+
+func TestValidateLocalManifestJobs(t *testing.T) {
+	valid := []byte(`
+version: "1"
+jobs:
+  realask-deploy:
+    tasks:
+      fetch:
+        action: source.fetch
+      build:
+        action: image.build
+        needs: [fetch]
+        with:
+          services: [api, migrate]
+      infra:
+        action: pod.ensure_infra
+      start-backing:
+        action: pod.rollout
+        needs: [infra]
+        with:
+          services: [postgres]
+      migrate:
+        action: pod.run_once
+        needs: [build, start-backing]
+        with:
+          service: migrate
+      start-app:
+        action: pod.rollout
+        needs: [build, migrate]
+        with:
+          services: [api]
+pods:
+  realask-backend:
+    deploy_job: jobs.realask-deploy
+    services:
+      postgres:
+        image: postgres:16
+      migrate:
+        build:
+          context: .
+        lifecycle: one_shot
+      api:
+        build:
+          context: .
+`)
+	if errs := ValidateLocalManifestJobs(valid); len(errs) > 0 {
+		t.Fatalf("expected valid manifest, got errors: %v", errs)
+	}
+
+	invalid := []byte(`
+version: "1"
+jobs:
+  bad-job:
+    tasks:
+      a:
+        action: bad.action
+        needs: [b]
+      b:
+        action: pod.run_once
+        needs: [a]
+        with:
+          service: api
+pods:
+  api:
+    deploy_job: jobs.bad-job
+    services:
+      api:
+        image: nginx:1.27
+`)
+	errs := ValidateLocalManifestJobs(invalid)
+	joined := strings.Join(errs, "\n")
+	for _, want := range []string{
+		"disallowed action",
+		"dependency cycle",
+		"pod.ensure_infra",
+		"lifecycle: \"one_shot\"",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected error containing %q, got:\n%s", want, joined)
+		}
+	}
+}

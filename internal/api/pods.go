@@ -330,3 +330,39 @@ func (c *Client) GetJobRun(ctx context.Context, orgUUID, runUUID string) (*JobRu
 	}
 	return &out.Run, nil
 }
+
+// JobTaskLogEntry mirrors a single task log line returned by GET /orgs/:orgUuid/jobs/:runUuid/tasks/:taskKey/logs.
+type JobTaskLogEntry struct {
+	Timestamp string `json:"timestamp"`
+	Stream    string `json:"stream"`
+	Message   string `json:"message"`
+}
+
+// JobTaskLogsResult mirrors GET /orgs/:orgUuid/jobs/:runUuid/tasks/:taskKey/logs.
+type JobTaskLogsResult struct {
+	RunUUID      string            `json:"runUuid"`
+	TaskKey      string            `json:"taskKey"`
+	Action       string            `json:"action"`
+	Executor     string            `json:"executor"`
+	Status       string            `json:"status"`
+	ExitCode     *int              `json:"exitCode"`
+	DurationMS   *int              `json:"durationMs"`
+	ErrorMessage *string           `json:"errorMessage"`
+	Entries      []JobTaskLogEntry `json:"entries"`
+}
+
+// GetJobTaskLogs calls GET /orgs/:orgUuid/jobs/:runUuid/tasks/:taskKey/logs.
+func (c *Client) GetJobTaskLogs(ctx context.Context, orgUUID, runUUID, taskKey string, limit int) (*JobTaskLogsResult, error) {
+	path := fmt.Sprintf(
+		"/orgs/%s/jobs/%s/tasks/%s/logs?limit=%d",
+		url.PathEscape(orgUUID),
+		url.PathEscape(runUUID),
+		url.PathEscape(taskKey),
+		limit,
+	)
+	var out JobTaskLogsResult
+	if err := c.doAuthenticatedJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

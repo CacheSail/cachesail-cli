@@ -16,9 +16,18 @@ import (
 )
 
 var (
-	secretGroupPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
-	secretKeyPattern   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	secretRefPattern   = regexp.MustCompile(`^([a-z][a-z0-9_-]{0,47})/([A-Za-z_][A-Za-z0-9_]*)$`)
+	secretGroupPattern  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
+	secretKeyPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	secretRefPattern    = regexp.MustCompile(`^([a-z][a-z0-9_-]{0,47})/([A-Za-z_][A-Za-z0-9_]*)$`)
+	allowedJobActions   = map[string]bool{
+		"source.fetch":     true,
+		"image.build":      true,
+		"pod.ensure_infra": true,
+		"pod.rollout":      true,
+		"pod.run_once":     true,
+		"health.verify":    true,
+		"edge.cutover":     true,
+	}
 )
 
 // Target represents a normalized resource address such as pod.api or site.web.
@@ -77,7 +86,184 @@ func ExtractResourceSpec(rawYAML []byte, kind, name string) (map[string]any, err
 	if !ok {
 		return nil, fmt.Errorf("resource %s.%s spec must be an object", kind, name)
 	}
+	if kind == "pod" {
+		if rawDeployJob, hasJob := specMap["deploy_job"]; hasJob {
+			deployJobStr, isStr := rawDeployJob.(string)
+			if !isStr || strings.TrimSpace(deployJobStr) == "" {
+				return nil, fmt.Errorf("pod.%s deploy_job must be a non-empty string (e.g. jobs.deploy)", name)
+			}
+			jobName := strings.TrimPrefix(strings.TrimSpace(deployJobStr), "jobs.")
+			if jobName == strings.TrimSpace(deployJobStr) || jobName == "" {
+				return nil, fmt.Errorf("pod.%s deploy_job %q must use format jobs.<name>", name, deployJobStr)
+			}
+			jobsSection, ok := doc["jobs"].(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("pod.%s references %q, but manifest does not declare top-level \"jobs:\"", name, deployJobStr)
+			}
+			rawJobSpec, ok := jobsSection[jobName]
+			if !ok {
+				return nil, fmt.Errorf("pod.%s references %q, which does not exist under \"jobs:\"", name, deployJobStr)
+			}
+			jobSpecMap, ok := rawJobSpec.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("jobs.%s must be an object", jobName)
+			}
+			specMap["deploy_job_spec"] = jobSpecMap
+		}
+	}
 	return specMap, nil
+}
+
+// ValidateLocalManifestJobs validates top-level jobs: definitions and Pod deploy_job references locally.
+func ValidateLocalManifestJobs(rawYAML []byte) []string {
+	var doc map[string]any
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		return []string{fmt.Sprintf("parse manifest YAML: %v", err)}
+	}
+	if doc == nil {
+		return nil
+	}
+
+	var errs []string
+	jobsMap, _ := doc["jobs"].(map[string]any)
+
+	for jobName, rawJob := range jobsMap {
+		jobMap, ok := rawJob.(map[string]any)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("jobs.%s must be an object", jobName))
+			continue
+		}
+		tasksMap, ok := jobMap["tasks"].(map[string]any)
+		if !ok || len(tasksMap) == 0 {
+			errs = append(errs, fmt.Sprintf("jobs.%s.tasks must be a non-empty map", jobName))
+			continue
+		}
+
+		for taskID, rawTask := range tasksMap {
+			taskMap, ok := rawTask.(map[string]any)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("jobs.%s.tasks.%s must be an object", jobName, taskID))
+				continue
+			}
+			action, _ := taskMap["action"].(string)
+			if !allowedJobActions[action] {
+				errs = append(errs, fmt.Sprintf("jobs.%s.tasks.%s uses disallowed action %q", jobName, taskID, action))
+			}
+			if rawNeeds, hasNeeds := taskMap["needs"]; hasNeeds {
+				if needsList, ok := rawNeeds.([]any); ok {
+					for _, rawDep := range needsList {
+						dep, _ := rawDep.(string)
+						if dep == taskID || tasksMap[dep] == nil {
+							errs = append(errs, fmt.Sprintf("jobs.%s.tasks.%s needs unknown or self task %q", jobName, taskID, dep))
+						}
+					}
+				}
+			}
+		}
+
+		state := make(map[string]string)
+		var visit func(id string) bool
+		visit = func(id string) bool {
+			if state[id] == "visiting" {
+				return true
+			}
+			if state[id] == "visited" {
+				return false
+			}
+			state[id] = "visiting"
+			if taskMap, ok := tasksMap[id].(map[string]any); ok {
+				if needsList, ok := taskMap["needs"].([]any); ok {
+					for _, rawDep := range needsList {
+						dep, _ := rawDep.(string)
+						if tasksMap[dep] != nil && visit(dep) {
+							errs = append(errs, fmt.Sprintf("jobs.%s has a dependency cycle involving %q and %q", jobName, id, dep))
+							return true
+						}
+					}
+				}
+			}
+			state[id] = "visited"
+			return false
+		}
+		for taskID := range tasksMap {
+			visit(taskID)
+		}
+	}
+
+	podsMap, _ := doc["pods"].(map[string]any)
+	for podName, rawPod := range podsMap {
+		podMap, ok := rawPod.(map[string]any)
+		if !ok {
+			continue
+		}
+		rawDeployJob, hasJob := podMap["deploy_job"]
+		if !hasJob {
+			continue
+		}
+		deployJobStr, isStr := rawDeployJob.(string)
+		jobName := strings.TrimPrefix(strings.TrimSpace(deployJobStr), "jobs.")
+		if !isStr || jobName == strings.TrimSpace(deployJobStr) || jobName == "" || jobsMap == nil || jobsMap[jobName] == nil {
+			errs = append(errs, fmt.Sprintf("pods.%s.deploy_job references %q which does not exist under top-level \"jobs:\"", podName, deployJobStr))
+			continue
+		}
+
+		jobMap, ok := jobsMap[jobName].(map[string]any)
+		if !ok {
+			continue
+		}
+		tasksMap, ok := jobMap["tasks"].(map[string]any)
+		if !ok {
+			continue
+		}
+		servicesMap, _ := podMap["services"].(map[string]any)
+
+		hasEnsureInfra := false
+		for taskID, rawTask := range tasksMap {
+			taskMap, ok := rawTask.(map[string]any)
+			if !ok {
+				continue
+			}
+			action, _ := taskMap["action"].(string)
+			withMap, _ := taskMap["with"].(map[string]any)
+			switch action {
+			case "pod.ensure_infra":
+				hasEnsureInfra = true
+			case "image.build":
+				if svcList, ok := withMap["services"].([]any); ok {
+					for _, rawSvc := range svcList {
+						svcName, _ := rawSvc.(string)
+						svcMap, exists := servicesMap[svcName].(map[string]any)
+						if !exists || svcMap["build"] == nil {
+							errs = append(errs, fmt.Sprintf("jobs.%s.tasks.%s (image.build) references service %q in pods.%s which does not exist or has no build config", jobName, taskID, svcName, podName))
+						}
+					}
+				}
+			case "pod.rollout":
+				if svcList, ok := withMap["services"].([]any); ok {
+					for _, rawSvc := range svcList {
+						svcName, _ := rawSvc.(string)
+						if servicesMap[svcName] == nil {
+							errs = append(errs, fmt.Sprintf("jobs.%s.tasks.%s (pod.rollout) references unknown service %q in pods.%s", jobName, taskID, svcName, podName))
+						}
+					}
+				}
+			case "pod.run_once":
+				svcName, _ := withMap["service"].(string)
+				svcName = strings.TrimSpace(svcName)
+				svcMap, exists := servicesMap[svcName].(map[string]any)
+				lifecycle, _ := svcMap["lifecycle"].(string)
+				if svcName == "" || !exists || lifecycle != "one_shot" {
+					errs = append(errs, fmt.Sprintf("jobs.%s.tasks.%s (pod.run_once) must target an existing service in pods.%s with lifecycle: \"one_shot\"", jobName, taskID, podName))
+				}
+			}
+		}
+		if !hasEnsureInfra {
+			errs = append(errs, fmt.Sprintf("jobs.%s (used by pods.%s) must include a task with action: \"pod.ensure_infra\" to provision compute, disk, and CacheSail extensions", jobName, podName))
+		}
+	}
+
+	sort.Strings(errs)
+	return errs
 }
 
 // MergeExportedTargets merges exported YAML resources into an existing local cachesail.yaml when targeting.
@@ -129,6 +315,24 @@ func MergeExportedTargets(localPath string, exportedYAML []byte, targets []Targe
 			localDoc[header] = localSection
 		}
 		localSection[t.Name] = expSpec
+
+		if t.Kind == "pod" {
+			if podMap, ok := expSpec.(map[string]any); ok {
+				if deployJob, ok := podMap["deploy_job"].(string); ok && strings.HasPrefix(deployJob, "jobs.") {
+					jobName := strings.TrimPrefix(deployJob, "jobs.")
+					if expJobs, ok := exportedDoc["jobs"].(map[string]any); ok {
+						if expJobSpec, ok := expJobs[jobName]; ok {
+							localJobs, ok := localDoc["jobs"].(map[string]any)
+							if !ok || localJobs == nil {
+								localJobs = map[string]any{}
+								localDoc["jobs"] = localJobs
+							}
+							localJobs[jobName] = expJobSpec
+						}
+					}
+				}
+			}
+		}
 	}
 
 	var buf bytes.Buffer

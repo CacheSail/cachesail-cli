@@ -78,6 +78,13 @@ func cmdValidate(args []string) error {
 	if err != nil {
 		return err
 	}
+	if jobErrs := manifest.ValidateLocalManifestJobs(rawYAML); len(jobErrs) > 0 {
+		fmt.Printf("%s Manifest jobs validation failed (%d error(s)):\n", manifest.Colorize("31", "✗"), len(jobErrs))
+		for _, e := range jobErrs {
+			fmt.Printf("  - %s\n", e)
+		}
+		return errors.New("manifest jobs validation failed")
+	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
@@ -261,6 +268,12 @@ func cmdPlan(args []string) error {
 	if err != nil {
 		return err
 	}
+	if jobErrs := manifest.ValidateLocalManifestJobs(rawYAML); len(jobErrs) > 0 {
+		for _, e := range jobErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest jobs validation failed")
+	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
@@ -306,6 +319,12 @@ func cmdApply(args []string) error {
 	rawYAML, err := readManifestFile(*filePath)
 	if err != nil {
 		return err
+	}
+	if jobErrs := manifest.ValidateLocalManifestJobs(rawYAML); len(jobErrs) > 0 {
+		for _, e := range jobErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest jobs validation failed")
 	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
@@ -512,6 +531,12 @@ func cmdDeploy(args []string) error {
 	if err != nil {
 		return err
 	}
+	if jobErrs := manifest.ValidateLocalManifestJobs(rawYAML); len(jobErrs) > 0 {
+		for _, e := range jobErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest jobs validation failed")
+	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
@@ -591,6 +616,14 @@ func triggerAndWaitDeploy(
 			if lastStates[task.TaskKey] != task.Status {
 				lastStates[task.TaskKey] = task.Status
 				fmt.Printf("  [%s] %-16s (%s) -> %s\n", time.Now().Format("15:04:05"), task.TaskKey, task.Action, task.Status)
+				if task.Status == "failed" {
+					if taskLogs, logErr := client.GetJobTaskLogs(ctx, orgUUID, run.UUID, task.TaskKey, 40); logErr == nil && len(taskLogs.Entries) > 0 {
+						fmt.Printf("    --- %s output ---\n", task.TaskKey)
+						for _, entry := range taskLogs.Entries {
+							fmt.Printf("    %s\n", entry.Message)
+						}
+					}
+				}
 			}
 		}
 
@@ -788,6 +821,14 @@ func cmdDelete(args []string) error {
 			if lastStates[task.TaskKey] != task.Status {
 				lastStates[task.TaskKey] = task.Status
 				fmt.Printf("  [%s] %-16s (%s) -> %s\n", time.Now().Format("15:04:05"), task.TaskKey, task.Action, task.Status)
+				if task.Status == "failed" {
+					if taskLogs, logErr := client.GetJobTaskLogs(ctx, creds.ActiveOrg.UUID, res.JobRunUUID, task.TaskKey, 40); logErr == nil && len(taskLogs.Entries) > 0 {
+						fmt.Printf("    --- %s output ---\n", task.TaskKey)
+						for _, entry := range taskLogs.Entries {
+							fmt.Printf("    %s\n", entry.Message)
+						}
+					}
+				}
 			}
 		}
 
