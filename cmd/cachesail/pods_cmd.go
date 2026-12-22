@@ -587,10 +587,10 @@ func triggerAndWaitDeploy(
 		if err != nil {
 			return err
 		}
-		for _, step := range current.Steps {
-			if lastStates[step.StepKey] != step.Status {
-				lastStates[step.StepKey] = step.Status
-				fmt.Printf("  [%s] %-16s -> %s\n", time.Now().Format("15:04:05"), step.StepKey, step.Status)
+		for _, task := range current.Tasks {
+			if lastStates[task.TaskKey] != task.Status {
+				lastStates[task.TaskKey] = task.Status
+				fmt.Printf("  [%s] %-16s (%s) -> %s\n", time.Now().Format("15:04:05"), task.TaskKey, task.Action, task.Status)
 			}
 		}
 
@@ -631,17 +631,21 @@ func cmdPods(args []string) error {
 		return nil
 	}
 
-	fmt.Printf("%-20s %-10s %-8s %-10s %-8s %s\n", "NAME", "MODE", "TIER", "STATUS", "DRIFT", "ENDPOINT")
+	fmt.Printf("%-20s %-10s %-8s %-14s %-10s %-8s %s\n", "NAME", "MODE", "TIER", "RELEASE", "STATUS", "DRIFT", "ENDPOINT")
 	for _, p := range pods {
 		drift := "clean"
 		if p.HasPendingChanges {
 			drift = "pending"
 		}
+		release := "-"
+		if p.AppliedReleaseTag != nil && *p.AppliedReleaseTag != "" {
+			release = *p.AppliedReleaseTag
+		}
 		host := "-"
 		if p.PublicHostname != nil && *p.PublicHostname != "" {
 			host = "https://" + *p.PublicHostname
 		}
-		fmt.Printf("%-20s %-10s %-8s %-10s %-8s %s\n", p.Name, p.Mode, p.ComputeTier, p.Status, drift, host)
+		fmt.Printf("%-20s %-10s %-8s %-14s %-10s %-8s %s\n", p.Name, p.Mode, p.ComputeTier, release, p.Status, drift, host)
 	}
 	return nil
 }

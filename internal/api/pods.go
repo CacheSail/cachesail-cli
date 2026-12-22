@@ -88,22 +88,24 @@ type ExportManifestResult struct {
 
 // PodPublicView mirrors PodPublicView.
 type PodPublicView struct {
-	UUID               string   `json:"uuid"`
-	Name               string   `json:"name"`
-	Mode               string   `json:"mode"`
-	Visibility         string   `json:"visibility"`
-	Region             string   `json:"region"`
-	ComputeTier        string   `json:"computeTier"`
-	SourceMode         string   `json:"sourceMode"`
-	Status             string   `json:"status"`
-	PublicHostname     *string  `json:"publicHostname"`
-	HasPendingChanges  bool     `json:"hasPendingChanges"`
-	MissingSecrets     []string `json:"missingSecrets"`
-	GitRepositoryUUID  *string  `json:"gitRepositoryUuid"`
-	GitRepoURL         *string  `json:"gitRepoUrl"`
-	GitBranch          *string  `json:"gitBranch"`
-	DesiredSpecHash    string   `json:"desiredSpecHash"`
-	AppliedSpecHash    *string  `json:"appliedSpecHash"`
+	UUID                 string            `json:"uuid"`
+	Name                 string            `json:"name"`
+	Mode                 string            `json:"mode"`
+	Visibility           string            `json:"visibility"`
+	Region               string            `json:"region"`
+	ComputeTier          string            `json:"computeTier"`
+	SourceMode           string            `json:"sourceMode"`
+	Status               string            `json:"status"`
+	PublicHostname       *string           `json:"publicHostname"`
+	HasPendingChanges    bool              `json:"hasPendingChanges"`
+	MissingSecrets       []string          `json:"missingSecrets"`
+	GitRepositoryUUID    *string           `json:"gitRepositoryUuid"`
+	GitRepoURL           *string           `json:"gitRepoUrl"`
+	GitBranch            *string           `json:"gitBranch"`
+	DesiredSpecHash      string            `json:"desiredSpecHash"`
+	AppliedSpecHash      *string           `json:"appliedSpecHash"`
+	AppliedReleaseTag    *string           `json:"appliedReleaseTag"`
+	AppliedServiceImages map[string]string `json:"appliedServiceImages"`
 }
 
 // SitePublicView mirrors SitePublicView.
@@ -134,22 +136,22 @@ type CreatePodOrSiteRequest struct {
 	Spec              map[string]any `json:"spec"`
 }
 
-// JobStepView mirrors JobRunStepPublicView.
-type JobStepView struct {
-	StepKey   string  `json:"stepKey"`
-	Status    string  `json:"status"`
-	Attempt   int     `json:"attempt"`
-	ErrorText *string `json:"errorText"`
+// JobTaskView mirrors JobTaskPublicView.
+type JobTaskView struct {
+	TaskKey      string  `json:"taskKey"`
+	Action       string  `json:"action"`
+	Status       string  `json:"status"`
+	ErrorMessage *string `json:"errorMessage"`
 }
 
 // JobRunView mirrors JobRunPublicView.
 type JobRunView struct {
 	UUID         string        `json:"uuid"`
-	TargetType   string        `json:"targetType"`
-	TargetName   string        `json:"targetName"`
+	Target       string        `json:"target"`
+	Kind         string        `json:"kind"`
 	Status       string        `json:"status"`
 	ErrorMessage *string       `json:"errorMessage"`
-	Steps        []JobStepView `json:"steps"`
+	Tasks        []JobTaskView `json:"tasks"`
 }
 
 // ValidateManifest calls POST /orgs/:orgUuid/manifests/validate.
