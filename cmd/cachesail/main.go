@@ -70,6 +70,26 @@ func runCLI(args []string) int {
 			}
 		}
 		return code
+	case "validate":
+		err = cmdValidate(rest)
+	case "drift":
+		return cmdDrift(rest)
+	case "plan":
+		err = cmdPlan(rest)
+	case "apply":
+		err = cmdApply(rest)
+	case "pull":
+		err = cmdPull(rest)
+	case "deploy":
+		err = cmdDeploy(rest)
+	case "pods":
+		err = cmdPods(rest)
+	case "sites":
+		err = cmdSites(rest)
+	case "repos":
+		err = cmdRepos(rest)
+	case "secrets":
+		err = cmdSecrets(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command %q.\n\n", subcmd)
 		printUsage()
@@ -95,7 +115,21 @@ Commands:
   whoami                            Show active user, role, and organisation
   orgs                              List organisations your account belongs to
   org use <slug-or-uuid>            Switch the active CLI organisation
-  apps                              List applications in the active organisation
+
+Declarative Pods, Sites & Secrets:
+  validate [-f cachesail.yaml]      Validate manifest, secrets, and Git repo readiness
+  drift [-f cachesail.yaml]         Check for local/remote/live drift (exit 0 clean, 2 drift)
+  plan [-f cachesail.yaml]          Show field-level diff & warnings before applying
+  apply [-f cachesail.yaml]         Persist targeted/changed resources (--deploy to roll out)
+  pull [-o cachesail.yaml]          Download canonical remote state into cachesail.yaml
+  deploy <pod.name|site.name>       Deploy a target (blocks if drifted or missing secrets)
+  pods                              List Pods in the active organisation
+  sites                             List Sites in the active organisation
+  repos                             List connected Git repositories in the active organisation
+  secrets <validate|push|list|pull> Manage Workspace Secrets (cachesail.secrets.yaml)
+
+Legacy Lane Access:
+  apps                              List legacy applications in the active organisation
   services <app>                    Inspect services & ports discovered for an application
   tunnel <app> --service <svc>      Forward a local TCP port (e.g. 127.0.0.1:5432) to a container
   shell <app> --service <svc>       Open an interactive PTY shell inside a running container
@@ -103,10 +137,11 @@ Commands:
 
 Examples:
   cachesail login
-  cachesail apps
-  cachesail tunnel realask-backend --service postgres
-  cachesail tunnel realask-backend --service postgres --port 15432 --remote-port 5432
-  cachesail shell realask-backend --service api
+  cachesail validate
+  cachesail plan --target pod.api
+  cachesail apply --target pod.api --deploy
+  cachesail secrets push -f cachesail.secrets.yaml
+  cachesail deploy pod.api
 
 Environment:
   CACHESAIL_API_URL                 Override Control Plane API URL (default: https://api.cachesail.com)

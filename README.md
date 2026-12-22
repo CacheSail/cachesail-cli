@@ -33,14 +33,25 @@ go build -o ./bin/cachesail ./cmd/cachesail
 # 1. Authenticate in your browser (stores revocable session in ~/.cachesail/credentials.json, chmod 0600)
 cachesail login
 
-# 2. Inspect your apps & discovered service ports
+# 2. Validate & plan declarative Pods / Sites (cachesail.yaml)
+cachesail validate
+cachesail drift
+cachesail plan --target pod.api
+cachesail apply --target pod.api --deploy
+
+# 3. Manage Workspace Secrets (cachesail.secrets.yaml — never committed to Git)
+cachesail secrets validate -f cachesail.secrets.yaml
+cachesail secrets push -f cachesail.secrets.yaml
+cachesail secrets list
+cachesail secrets pull -o cachesail.secrets.yaml
+
+# 4. Pull remote changes to resolve UI drift & deploy
+cachesail pull --target pod.api
+cachesail deploy pod.api
+
+# 5. Legacy container tunnel & interactive PTY shell
 cachesail apps
 cachesail services realask-backend
-
-# 3. Forward PostgreSQL / Redis / RabbitMQ straight to 127.0.0.1
 cachesail tunnel realask-backend --service postgres
-# -> Connect pgAdmin / TablePlus / DBeaver / psql to 127.0.0.1:5432
-
-# 4. Open an interactive PTY shell inside any running app/backing container
 cachesail shell realask-backend --service api
 ```

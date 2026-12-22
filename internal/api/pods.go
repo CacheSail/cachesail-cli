@@ -1,0 +1,303 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// ManifestValidationIssue mirrors ManifestValidationIssue.
+type ManifestValidationIssue struct {
+	RuleID  string `json:"ruleId"`
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
+// ManifestValidationResult mirrors POST /orgs/:orgUuid/manifests/validate.
+type ManifestValidationResult struct {
+	Valid      bool                      `json:"valid"`
+	Issues     []ManifestValidationIssue `json:"issues"`
+	PodHashes  map[string]string         `json:"podHashes"`
+	SiteHashes map[string]string         `json:"siteHashes"`
+}
+
+// SpecDiffChange mirrors SpecDiffChange.
+type SpecDiffChange struct {
+	Path   string `json:"path"`
+	Type   string `json:"type"`
+	Before any    `json:"before"`
+	After  any    `json:"after"`
+}
+
+// PlanWarning mirrors PlanWarning.
+type PlanWarning struct {
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+}
+
+// PlannedResourceItem mirrors PlannedResourceItem.
+type PlannedResourceItem struct {
+	Target                string           `json:"target"`
+	Kind                  string           `json:"kind"`
+	Name                  string           `json:"name"`
+	Action                string           `json:"action"`
+	DriftState            string           `json:"driftState"`
+	ExistingUUID          *string          `json:"existingUuid"`
+	SourceMode            *string          `json:"sourceMode"`
+	Status                *string          `json:"status"`
+	LocalSpecHash         string           `json:"localSpecHash"`
+	RemoteDesiredSpecHash *string          `json:"remoteDesiredSpecHash"`
+	RemoteAppliedSpecHash *string          `json:"remoteAppliedSpecHash"`
+	HasPendingDeploy      bool             `json:"hasPendingDeploy"`
+	Changes               []SpecDiffChange `json:"changes"`
+	MissingSecrets        []string         `json:"missingSecrets"`
+	Warnings              []PlanWarning    `json:"warnings"`
+}
+
+// PlanManifestSummary mirrors PlanManifestResult.summary.
+type PlanManifestSummary struct {
+	Create   int `json:"create"`
+	Update   int `json:"update"`
+	Noop     int `json:"noop"`
+	Warnings int `json:"warnings"`
+	Blockers int `json:"blockers"`
+	Errors   int `json:"errors"`
+}
+
+// PlanManifestResult mirrors POST /orgs/:orgUuid/manifests/plan.
+type PlanManifestResult struct {
+	Valid       bool                      `json:"valid"`
+	OrgSlug     string                    `json:"orgSlug"`
+	Issues      []ManifestValidationIssue `json:"issues"`
+	HasDrift    bool                      `json:"hasDrift"`
+	HasChanges  bool                      `json:"hasChanges"`
+	HasBlockers bool                      `json:"hasBlockers"`
+	Summary     PlanManifestSummary       `json:"summary"`
+	Resources   []PlannedResourceItem     `json:"resources"`
+}
+
+// ExportManifestResult mirrors GET /orgs/:orgUuid/manifests/export.
+type ExportManifestResult struct {
+	OrgSlug       string `json:"orgSlug"`
+	YAML          string `json:"yaml"`
+	ResourceCount int    `json:"resourceCount"`
+}
+
+// PodPublicView mirrors PodPublicView.
+type PodPublicView struct {
+	UUID               string   `json:"uuid"`
+	Name               string   `json:"name"`
+	Mode               string   `json:"mode"`
+	Visibility         string   `json:"visibility"`
+	Region             string   `json:"region"`
+	ComputeTier        string   `json:"computeTier"`
+	SourceMode         string   `json:"sourceMode"`
+	Status             string   `json:"status"`
+	PublicHostname     *string  `json:"publicHostname"`
+	HasPendingChanges  bool     `json:"hasPendingChanges"`
+	MissingSecrets     []string `json:"missingSecrets"`
+	GitRepositoryUUID  *string  `json:"gitRepositoryUuid"`
+	GitRepoURL         *string  `json:"gitRepoUrl"`
+	GitBranch          *string  `json:"gitBranch"`
+	DesiredSpecHash    string   `json:"desiredSpecHash"`
+	AppliedSpecHash    *string  `json:"appliedSpecHash"`
+}
+
+// SitePublicView mirrors SitePublicView.
+type SitePublicView struct {
+	UUID              string   `json:"uuid"`
+	Name              string   `json:"name"`
+	Visibility        string   `json:"visibility"`
+	Region            string   `json:"region"`
+	SourceMode        string   `json:"sourceMode"`
+	Status            string   `json:"status"`
+	PublicHostname    *string  `json:"publicHostname"`
+	HasPendingChanges bool     `json:"hasPendingChanges"`
+	MissingSecrets    []string `json:"missingSecrets"`
+	GitRepositoryUUID *string  `json:"gitRepositoryUuid"`
+	GitRepoURL        *string  `json:"gitRepoUrl"`
+	GitBranch         *string  `json:"gitBranch"`
+	DesiredSpecHash   string   `json:"desiredSpecHash"`
+	AppliedSpecHash   *string  `json:"appliedSpecHash"`
+}
+
+// CreatePodOrSiteRequest mirrors POST /pods and POST /sites payloads.
+type CreatePodOrSiteRequest struct {
+	Name              string         `json:"name"`
+	SourceMode        string         `json:"sourceMode"`
+	GitRepositoryUUID string         `json:"gitRepositoryUuid,omitempty"`
+	GitRepoURL        string         `json:"gitRepoUrl,omitempty"`
+	GitBranch         string         `json:"gitBranch,omitempty"`
+	Spec              map[string]any `json:"spec"`
+}
+
+// JobStepView mirrors JobRunStepPublicView.
+type JobStepView struct {
+	StepKey   string  `json:"stepKey"`
+	Status    string  `json:"status"`
+	Attempt   int     `json:"attempt"`
+	ErrorText *string `json:"errorText"`
+}
+
+// JobRunView mirrors JobRunPublicView.
+type JobRunView struct {
+	UUID         string        `json:"uuid"`
+	TargetType   string        `json:"targetType"`
+	TargetName   string        `json:"targetName"`
+	Status       string        `json:"status"`
+	ErrorMessage *string       `json:"errorMessage"`
+	Steps        []JobStepView `json:"steps"`
+}
+
+// ValidateManifest calls POST /orgs/:orgUuid/manifests/validate.
+func (c *Client) ValidateManifest(ctx context.Context, orgUUID, rawYAML string) (*ManifestValidationResult, error) {
+	path := fmt.Sprintf("/orgs/%s/manifests/validate", url.PathEscape(orgUUID))
+	var out ManifestValidationResult
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, path, map[string]any{"manifest": rawYAML}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PlanManifest calls POST /orgs/:orgUuid/manifests/plan.
+func (c *Client) PlanManifest(
+	ctx context.Context,
+	orgUUID string,
+	rawYAML string,
+	targets []string,
+) (*PlanManifestResult, error) {
+	path := fmt.Sprintf("/orgs/%s/manifests/plan", url.PathEscape(orgUUID))
+	body := map[string]any{"manifest": rawYAML}
+	if len(targets) > 0 {
+		body["targets"] = targets
+	}
+	var out PlanManifestResult
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, path, body, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ExportManifest calls GET /orgs/:orgUuid/manifests/export.
+func (c *Client) ExportManifest(ctx context.Context, orgUUID string, targets []string) (*ExportManifestResult, error) {
+	path := fmt.Sprintf("/orgs/%s/manifests/export", url.PathEscape(orgUUID))
+	if len(targets) > 0 {
+		path += "?target=" + url.QueryEscape(strings.Join(targets, ","))
+	}
+	var out ExportManifestResult
+	if err := c.doAuthenticatedJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ListPods calls GET /orgs/:orgUuid/pods.
+func (c *Client) ListPods(ctx context.Context, orgUUID string) ([]PodPublicView, error) {
+	path := fmt.Sprintf("/orgs/%s/pods", url.PathEscape(orgUUID))
+	var out struct {
+		Pods []PodPublicView `json:"pods"`
+	}
+	if err := c.doAuthenticatedJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Pods, nil
+}
+
+// CreatePod calls POST /orgs/:orgUuid/pods.
+func (c *Client) CreatePod(ctx context.Context, orgUUID string, req CreatePodOrSiteRequest) (*PodPublicView, error) {
+	path := fmt.Sprintf("/orgs/%s/pods", url.PathEscape(orgUUID))
+	var out struct {
+		Pod PodPublicView `json:"pod"`
+	}
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out.Pod, nil
+}
+
+// UpdatePodSpec calls PUT /orgs/:orgUuid/pods/:podUuid/spec.
+func (c *Client) UpdatePodSpec(ctx context.Context, orgUUID, podUUID string, spec map[string]any) (*PodPublicView, error) {
+	path := fmt.Sprintf("/orgs/%s/pods/%s/spec", url.PathEscape(orgUUID), url.PathEscape(podUUID))
+	var out struct {
+		Pod PodPublicView `json:"pod"`
+	}
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPut, path, map[string]any{"spec": spec}, &out); err != nil {
+		return nil, err
+	}
+	return &out.Pod, nil
+}
+
+// DeployPod calls POST /orgs/:orgUuid/pods/:podUuid/deploy.
+func (c *Client) DeployPod(ctx context.Context, orgUUID, podUUID string) (*JobRunView, error) {
+	path := fmt.Sprintf("/orgs/%s/pods/%s/deploy", url.PathEscape(orgUUID), url.PathEscape(podUUID))
+	var out struct {
+		Run JobRunView `json:"run"`
+	}
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, path, map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return &out.Run, nil
+}
+
+// ListSites calls GET /orgs/:orgUuid/sites.
+func (c *Client) ListSites(ctx context.Context, orgUUID string) ([]SitePublicView, error) {
+	path := fmt.Sprintf("/orgs/%s/sites", url.PathEscape(orgUUID))
+	var out struct {
+		Sites []SitePublicView `json:"sites"`
+	}
+	if err := c.doAuthenticatedJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Sites, nil
+}
+
+// CreateSite calls POST /orgs/:orgUuid/sites.
+func (c *Client) CreateSite(ctx context.Context, orgUUID string, req CreatePodOrSiteRequest) (*SitePublicView, error) {
+	path := fmt.Sprintf("/orgs/%s/sites", url.PathEscape(orgUUID))
+	var out struct {
+		Site SitePublicView `json:"site"`
+	}
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out.Site, nil
+}
+
+// UpdateSiteSpec calls PUT /orgs/:orgUuid/sites/:siteUuid/spec.
+func (c *Client) UpdateSiteSpec(ctx context.Context, orgUUID, siteUUID string, spec map[string]any) (*SitePublicView, error) {
+	path := fmt.Sprintf("/orgs/%s/sites/%s/spec", url.PathEscape(orgUUID), url.PathEscape(siteUUID))
+	var out struct {
+		Site SitePublicView `json:"site"`
+	}
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPut, path, map[string]any{"spec": spec}, &out); err != nil {
+		return nil, err
+	}
+	return &out.Site, nil
+}
+
+// DeploySite calls POST /orgs/:orgUuid/sites/:siteUuid/deploy.
+func (c *Client) DeploySite(ctx context.Context, orgUUID, siteUUID string) (*JobRunView, error) {
+	path := fmt.Sprintf("/orgs/%s/sites/%s/deploy", url.PathEscape(orgUUID), url.PathEscape(siteUUID))
+	var out struct {
+		Run JobRunView `json:"run"`
+	}
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, path, map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return &out.Run, nil
+}
+
+// GetJobRun calls GET /orgs/:orgUuid/jobs/:runUuid.
+func (c *Client) GetJobRun(ctx context.Context, orgUUID, runUUID string) (*JobRunView, error) {
+	path := fmt.Sprintf("/orgs/%s/jobs/%s", url.PathEscape(orgUUID), url.PathEscape(runUUID))
+	var out struct {
+		Run JobRunView `json:"run"`
+	}
+	if err := c.doAuthenticatedJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out.Run, nil
+}
