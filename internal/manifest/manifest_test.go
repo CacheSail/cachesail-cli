@@ -187,6 +187,41 @@ sites:
 	}
 }
 
+func TestValidateLocalManifestEdgeShield(t *testing.T) {
+	validYAML := []byte(`
+version: "1"
+pods:
+  api:
+    edge_shield:
+      bot_wake_guard: true
+      route_allowlist: true
+sites:
+  web:
+    edge_shield:
+      route_allowlist: false
+`)
+	if errs := ValidateLocalManifestEdgeShield(validYAML); len(errs) > 0 {
+		t.Fatalf("expected no edge_shield errors, got: %v", errs)
+	}
+
+	invalidYAML := []byte(`
+version: "1"
+pods:
+  api:
+    edge_shield:
+      bot_wake_guard: "yes"
+      unknown: true
+sites:
+  web:
+    edge_shield:
+      bot_wake_guard: true
+`)
+	errs := ValidateLocalManifestEdgeShield(invalidYAML)
+	if len(errs) != 3 {
+		t.Fatalf("expected 3 edge_shield validation errors, got %d: %v", len(errs), errs)
+	}
+}
+
 func TestExtractResourceSpecResolvesDeployJobSpec(t *testing.T) {
 	raw := []byte(`
 version: "1"

@@ -99,6 +99,13 @@ func cmdValidate(args []string) error {
 		}
 		return errors.New("manifest observability validation failed")
 	}
+	if shieldErrs := manifest.ValidateLocalManifestEdgeShield(rawYAML); len(shieldErrs) > 0 {
+		fmt.Printf("%s Manifest edge_shield validation failed (%d error(s)):\n", manifest.Colorize("31", "✗"), len(shieldErrs))
+		for _, e := range shieldErrs {
+			fmt.Printf("  - %s\n", e)
+		}
+		return errors.New("manifest edge_shield validation failed")
+	}
 	if bucketErrs := manifest.ValidateLocalManifestBuckets(rawYAML); len(bucketErrs) > 0 {
 		fmt.Printf("%s Manifest buckets validation failed (%d error(s)):\n", manifest.Colorize("31", "✗"), len(bucketErrs))
 		for _, e := range bucketErrs {
@@ -315,6 +322,12 @@ func cmdPlan(args []string) error {
 		}
 		return errors.New("manifest observability validation failed")
 	}
+	if shieldErrs := manifest.ValidateLocalManifestEdgeShield(rawYAML); len(shieldErrs) > 0 {
+		for _, e := range shieldErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest edge_shield validation failed")
+	}
 	if bucketErrs := manifest.ValidateLocalManifestBuckets(rawYAML); len(bucketErrs) > 0 {
 		for _, e := range bucketErrs {
 			fmt.Fprintf(os.Stderr, "  - %s\n", e)
@@ -384,6 +397,12 @@ func cmdApply(args []string) error {
 			fmt.Fprintf(os.Stderr, "  - %s\n", e)
 		}
 		return errors.New("manifest observability validation failed")
+	}
+	if shieldErrs := manifest.ValidateLocalManifestEdgeShield(rawYAML); len(shieldErrs) > 0 {
+		for _, e := range shieldErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest edge_shield validation failed")
 	}
 	if bucketErrs := manifest.ValidateLocalManifestBuckets(rawYAML); len(bucketErrs) > 0 {
 		for _, e := range bucketErrs {
@@ -641,6 +660,12 @@ func cmdDeploy(args []string) error {
 			fmt.Fprintf(os.Stderr, "  - %s\n", e)
 		}
 		return errors.New("manifest observability validation failed")
+	}
+	if shieldErrs := manifest.ValidateLocalManifestEdgeShield(rawYAML); len(shieldErrs) > 0 {
+		for _, e := range shieldErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest edge_shield validation failed")
 	}
 	if bucketErrs := manifest.ValidateLocalManifestBuckets(rawYAML); len(bucketErrs) > 0 {
 		for _, e := range bucketErrs {

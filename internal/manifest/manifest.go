@@ -383,6 +383,50 @@ func ValidateLocalManifestObservability(rawYAML []byte) []string {
 	return errs
 }
 
+// ValidateLocalManifestEdgeShield validates optional `edge_shield:` blocks on pods and sites.
+func ValidateLocalManifestEdgeShield(rawYAML []byte) []string {
+	var doc map[string]any
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		return []string{fmt.Sprintf("parse manifest YAML: %v", err)}
+	}
+	if doc == nil {
+		return nil
+	}
+
+	var errs []string
+	checkSection := func(sectionKey string, allowedKeys map[string]bool) {
+		sectionMap, _ := doc[sectionKey].(map[string]any)
+		for name, rawSpec := range sectionMap {
+			specMap, ok := rawSpec.(map[string]any)
+			if !ok {
+				continue
+			}
+			rawShield, hasShield := specMap["edge_shield"]
+			if !hasShield || rawShield == nil {
+				continue
+			}
+			shieldMap, ok := rawShield.(map[string]any)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("%s.%s.edge_shield must be an object", sectionKey, name))
+				continue
+			}
+			for key, val := range shieldMap {
+				if !allowedKeys[key] {
+					errs = append(errs, fmt.Sprintf("%s.%s.edge_shield.%s is not supported", sectionKey, name, key))
+					continue
+				}
+				if _, isBool := val.(bool); !isBool {
+					errs = append(errs, fmt.Sprintf("%s.%s.edge_shield.%s must be a boolean (true or false)", sectionKey, name, key))
+				}
+			}
+		}
+	}
+
+	checkSection("pods", map[string]bool{"bot_wake_guard": true, "route_allowlist": true})
+	checkSection("sites", map[string]bool{"route_allowlist": true})
+	return errs
+}
+
 func validateBareHostname(host string) string {
 	if host == "" || strings.Contains(host, "://") || strings.ContainsAny(host, "/:?# \t\r\n") {
 		return "enter a bare hostname such as \"api.example.com\" without protocol, port, or path"
