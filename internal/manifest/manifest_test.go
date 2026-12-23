@@ -341,3 +341,59 @@ pods:
 		}
 	}
 }
+
+func TestParseTargetAndValidateBuckets(t *testing.T) {
+	target, err := ParseTarget("bucket.uploads")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if target.Kind != "bucket" || target.Name != "uploads" || target.Canonical != "bucket.uploads" {
+		t.Fatalf("unexpected target: %+v", target)
+	}
+
+	plural, err := ParseTarget("buckets/media")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plural.Canonical != "bucket.media" {
+		t.Fatalf("expected bucket.media, got %s", plural.Canonical)
+	}
+
+	validYAML := []byte(`version: "1"
+buckets:
+  uploads:
+    region: australia-southeast1
+    public_access: prefixes
+    public_prefixes: ["avatars/"]
+    cors_origins: ["https://realask.app"]
+    cache_control_max_age: 86400
+    lifecycle:
+      - prefix: "tmp/"
+        expire_after_days: 7
+`)
+	if errs := ValidateLocalManifestBuckets(validYAML); len(errs) != 0 {
+		t.Fatalf("expected no errors, got %v", errs)
+	}
+
+	spec, err := ExtractResourceSpec(validYAML, "bucket", "uploads")
+	if err != nil {
+		t.Fatalf("ExtractResourceSpec failed: %v", err)
+	}
+	if spec["region"] != "australia-southeast1" {
+		t.Fatalf("unexpected region: %v", spec["region"])
+	}
+
+	invalidYAML := []byte(`version: "1"
+buckets:
+  bad:
+    public_access: prefixes
+    cache_control_max_age: -1
+    lifecycle:
+      - prefix: ""
+        expire_after_days: 0
+`)
+	errs := ValidateLocalManifestBuckets(invalidYAML)
+	if len(errs) < 4 {
+		t.Fatalf("expected multiple validation errors, got %v", errs)
+	}
+}

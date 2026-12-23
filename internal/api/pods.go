@@ -17,10 +17,11 @@ type ManifestValidationIssue struct {
 
 // ManifestValidationResult mirrors POST /orgs/:orgUuid/manifests/validate.
 type ManifestValidationResult struct {
-	Valid      bool                      `json:"valid"`
-	Issues     []ManifestValidationIssue `json:"issues"`
-	PodHashes  map[string]string         `json:"podHashes"`
-	SiteHashes map[string]string         `json:"siteHashes"`
+	Valid        bool                      `json:"valid"`
+	Issues       []ManifestValidationIssue `json:"issues"`
+	PodHashes    map[string]string         `json:"podHashes"`
+	SiteHashes   map[string]string         `json:"siteHashes"`
+	BucketHashes map[string]string         `json:"bucketHashes"`
 }
 
 // SpecDiffChange mirrors SpecDiffChange.
@@ -46,6 +47,7 @@ type PlannedResourceItem struct {
 	Action                string           `json:"action"`
 	DriftState            string           `json:"driftState"`
 	ExistingUUID          *string          `json:"existingUuid"`
+	ExistingBucketName    *string          `json:"existingBucketName"`
 	SourceMode            *string          `json:"sourceMode"`
 	Status                *string          `json:"status"`
 	LocalSpecHash         string           `json:"localSpecHash"`
@@ -61,6 +63,7 @@ type PlannedResourceItem struct {
 type PlanManifestSummary struct {
 	Create   int `json:"create"`
 	Update   int `json:"update"`
+	Destroy  int `json:"destroy"`
 	Noop     int `json:"noop"`
 	Warnings int `json:"warnings"`
 	Blockers int `json:"blockers"`

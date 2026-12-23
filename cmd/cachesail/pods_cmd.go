@@ -99,6 +99,13 @@ func cmdValidate(args []string) error {
 		}
 		return errors.New("manifest observability validation failed")
 	}
+	if bucketErrs := manifest.ValidateLocalManifestBuckets(rawYAML); len(bucketErrs) > 0 {
+		fmt.Printf("%s Manifest buckets validation failed (%d error(s)):\n", manifest.Colorize("31", "✗"), len(bucketErrs))
+		for _, e := range bucketErrs {
+			fmt.Printf("  - %s\n", e)
+		}
+		return errors.New("manifest buckets validation failed")
+	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
@@ -195,6 +202,10 @@ func cmdDrift(args []string) int {
 			fmt.Printf("  %s %-22s DRIFT (local differs from remote desired)\n", manifest.Colorize("33", "~"), res.Target)
 		case "new":
 			fmt.Printf("  %s %-22s NEW (not yet created in CacheSail)\n", manifest.Colorize("36", "+"), res.Target)
+		case "remote_only":
+			fmt.Printf("  %s %-22s DRIFT (exists in workspace UI, missing from cachesail.yaml)\n", manifest.Colorize("33", "~"), res.Target)
+		case "removed_locally":
+			fmt.Printf("  %s %-22s DRIFT (removed locally; will destroy on apply)\n", manifest.Colorize("31", "-"), res.Target)
 		}
 	}
 
@@ -230,9 +241,13 @@ func renderPlan(plan *api.PlanManifestResult, filePath string) {
 					fmt.Printf("      %s %s: %s -> %s\n", manifest.Colorize("33", "~"), pathLabel, formatCompactJSON(ch.Before), formatCompactJSON(ch.After))
 				}
 			}
+		case "destroy":
+			fmt.Printf("  %s %s  %s\n", manifest.Colorize("31", "-"), res.Target, manifest.Colorize("31", "[DESTROY]"))
 		default:
 			label := "[NO-OP]"
-			if res.HasPendingDeploy {
+			if res.DriftState == "remote_only" {
+				label = "[REMOTE ONLY / DRIFT]"
+			} else if res.HasPendingDeploy {
 				label = "[NO-OP / PENDING DEPLOY]"
 			}
 			fmt.Printf("  %s %s  %s\n", manifest.Colorize("36", "="), res.Target, label)
@@ -248,8 +263,8 @@ func renderPlan(plan *api.PlanManifestResult, filePath string) {
 		fmt.Println("")
 	}
 
-	fmt.Printf("Plan: %d to create, %d to update, %d unchanged. %d warning(s), %d blocker(s).\n",
-		plan.Summary.Create, plan.Summary.Update, plan.Summary.Noop, plan.Summary.Warnings, plan.Summary.Blockers)
+	fmt.Printf("Plan: %d to create, %d to update, %d to destroy, %d unchanged. %d warning(s), %d blocker(s).\n",
+		plan.Summary.Create, plan.Summary.Update, plan.Summary.Destroy, plan.Summary.Noop, plan.Summary.Warnings, plan.Summary.Blockers)
 }
 
 func formatCompactJSON(v any) string {
@@ -299,6 +314,12 @@ func cmdPlan(args []string) error {
 			fmt.Fprintf(os.Stderr, "  - %s\n", e)
 		}
 		return errors.New("manifest observability validation failed")
+	}
+	if bucketErrs := manifest.ValidateLocalManifestBuckets(rawYAML); len(bucketErrs) > 0 {
+		for _, e := range bucketErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest buckets validation failed")
 	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
@@ -364,6 +385,12 @@ func cmdApply(args []string) error {
 		}
 		return errors.New("manifest observability validation failed")
 	}
+	if bucketErrs := manifest.ValidateLocalManifestBuckets(rawYAML); len(bucketErrs) > 0 {
+		for _, e := range bucketErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest buckets validation failed")
+	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
@@ -387,7 +414,7 @@ func cmdApply(args []string) error {
 
 	for _, res := range plan.Resources {
 		for _, w := range res.Warnings {
-			if w.Severity == "blocker" && (w.Code == "MODE_CHANGE_BLOCKED" || (*deployAfter && w.Code == "MISSING_SECRETS")) {
+			if w.Severity == "blocker" && (w.Code == "MODE_CHANGE_BLOCKED" || w.Code == "BUCKET_REGION_CHANGE_BLOCKED" || (*deployAfter && w.Code == "MISSING_SECRETS")) {
 				return fmt.Errorf("apply blocked on %s: %s", res.Target, w.Message)
 			}
 		}
@@ -426,8 +453,36 @@ func cmdApply(args []string) error {
 		}
 	}
 
+	// Phase 1a: Reconcile workspace-level buckets before pods/sites.
+	for _, res := range plan.Resources {
+		if res.Kind != "bucket" || res.Action == "noop" {
+			continue
+		}
+		if res.Action == "destroy" {
+			if res.ExistingUUID == nil || res.ExistingBucketName == nil {
+				return fmt.Errorf("destroy %s: missing remote bucket identifier", res.Target)
+			}
+			if err := client.DeleteBucket(ctx, creds.ActiveOrg.UUID, *res.ExistingUUID, *res.ExistingBucketName); err != nil {
+				return fmt.Errorf("destroy %s: %w", res.Target, err)
+			}
+			fmt.Printf("%s Destroyed %s (%s)\n", manifest.Colorize("31", "-"), res.Target, *res.ExistingBucketName)
+			continue
+		}
+
+		specMap, err := manifest.ExtractResourceSpec(rawYAML, res.Kind, res.Name)
+		if err != nil {
+			return err
+		}
+		if err := applyBucketResource(ctx, client, creds.ActiveOrg.UUID, res, specMap, resolvedGitRepoUUID); err != nil {
+			return err
+		}
+	}
+
 	appliedTargets := make([]api.PlannedResourceItem, 0, len(plan.Resources))
 	for _, res := range plan.Resources {
+		if res.Kind == "bucket" {
+			continue
+		}
 		if res.Action == "noop" {
 			if *deployAfter && (len(targets) > 0 || res.HasPendingDeploy) {
 				appliedTargets = append(appliedTargets, res)
@@ -586,6 +641,12 @@ func cmdDeploy(args []string) error {
 			fmt.Fprintf(os.Stderr, "  - %s\n", e)
 		}
 		return errors.New("manifest observability validation failed")
+	}
+	if bucketErrs := manifest.ValidateLocalManifestBuckets(rawYAML); len(bucketErrs) > 0 {
+		for _, e := range bucketErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest buckets validation failed")
 	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
@@ -894,4 +955,119 @@ func cmdDelete(args []string) error {
 			return errors.New(msg)
 		}
 	}
+}
+
+func toStringSlice(raw any) []string {
+	items, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s, isStr := item.(string); isStr {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func toLifecycleRules(raw any) []api.StorageBucketLifecycleRule {
+	items, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]api.StorageBucketLifecycleRule, 0, len(items))
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		prefix, _ := m["prefix"].(string)
+		days, _ := m["expire_after_days"].(int)
+		if prefix != "" && days > 0 {
+			out = append(out, api.StorageBucketLifecycleRule{
+				Prefix:          prefix,
+				ExpireAfterDays: days,
+			})
+		}
+	}
+	return out
+}
+
+func applyBucketResource(
+	ctx context.Context,
+	client *api.Client,
+	orgUUID string,
+	res api.PlannedResourceItem,
+	specMap map[string]any,
+	resolvedGitRepoUUID string,
+) error {
+	region, _ := specMap["region"].(string)
+	publicAccess, _ := specMap["public_access"].(string)
+	if publicAccess == "" {
+		publicAccess = "none"
+	}
+	publicPrefixes := toStringSlice(specMap["public_prefixes"])
+	if publicPrefixes == nil {
+		publicPrefixes = []string{}
+	}
+	corsOrigins := toStringSlice(specMap["cors_origins"])
+	if corsOrigins == nil {
+		corsOrigins = []string{}
+	}
+	lifecycle := toLifecycleRules(specMap["lifecycle"])
+	if lifecycle == nil {
+		lifecycle = []api.StorageBucketLifecycleRule{}
+	}
+	cacheControlMaxAge := 3600
+	if rawMaxAge, ok := specMap["cache_control_max_age"].(int); ok {
+		cacheControlMaxAge = rawMaxAge
+	}
+
+	if res.Action == "create" {
+		created, err := client.CreateBucket(ctx, orgUUID, api.CreateStorageBucketRequest{
+			DisplayName:               res.Name,
+			Region:                    region,
+			PublicAccess:              publicAccess,
+			PublicPrefixes:            publicPrefixes,
+			LifecycleRules:            lifecycle,
+			CorsOrigins:               corsOrigins,
+			CacheControlMaxAgeSeconds: &cacheControlMaxAge,
+			ManifestKey:               res.Name,
+			GitRepositoryUUID:         resolvedGitRepoUUID,
+			AutoCreateDefaultKey:      true,
+		})
+		if err != nil {
+			return fmt.Errorf("create %s: %w", res.Target, err)
+		}
+		fmt.Printf("%s Created %s (%s, bucketName=%s)\n", manifest.Colorize("32", "✓"), res.Target, created.Bucket.UUID, created.Bucket.BucketName)
+		if created.DefaultKey != nil {
+			fmt.Println("  Default S3 credentials (save to cachesail.secrets.yaml — shown once):")
+			for _, line := range strings.Split(created.DefaultKey.EnvSnippet, "\n") {
+				fmt.Printf("    %s\n", line)
+			}
+		}
+		return nil
+	}
+
+	if res.ExistingUUID != nil {
+		manifestKey := res.Name
+		req := api.UpdateStorageBucketRequest{
+			PublicAccess:              &publicAccess,
+			PublicPrefixes:            &publicPrefixes,
+			LifecycleRules:            &lifecycle,
+			CorsOrigins:               &corsOrigins,
+			CacheControlMaxAgeSeconds: &cacheControlMaxAge,
+			ManifestKey:               &manifestKey,
+		}
+		if resolvedGitRepoUUID != "" {
+			req.GitRepositoryUUID = &resolvedGitRepoUUID
+		}
+		updated, err := client.UpdateBucket(ctx, orgUUID, *res.ExistingUUID, req)
+		if err != nil {
+			return fmt.Errorf("update %s: %w", res.Target, err)
+		}
+		fmt.Printf("%s Updated %s (%s, bucketName=%s)\n", manifest.Colorize("32", "✓"), res.Target, updated.Bucket.UUID, updated.Bucket.BucketName)
+	}
+	return nil
 }

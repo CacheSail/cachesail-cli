@@ -22,6 +22,7 @@ var (
 	domainLabelPattern  = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	domainTLDPattern    = regexp.MustCompile(`^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$`)
 	ipv4Pattern         = regexp.MustCompile(`^\d{1,3}(?:\.\d{1,3}){3}$`)
+	resourceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,47}$`)
 	allowedJobActions   = map[string]bool{
 		"source.fetch":     true,
 		"image.build":      true,
@@ -40,12 +41,12 @@ type Target struct {
 	Canonical string
 }
 
-// ParseTarget normalizes pod.<name>, site.<name>, pod/<name>, site/<name>, pods.<name>, sites.<name>.
+// ParseTarget normalizes pod.<name>, site.<name>, bucket.<name>, and plural/slash forms.
 func ParseTarget(raw string) (Target, error) {
 	trimmed := strings.ToLower(strings.TrimSpace(raw))
 	sep := strings.IndexAny(trimmed, "./")
 	if sep <= 0 {
-		return Target{}, fmt.Errorf("invalid target %q: use <pod|site>.<name> (e.g. pod.api or site.web)", raw)
+		return Target{}, fmt.Errorf("invalid target %q: use <pod|site|bucket>.<name> (e.g. pod.api, site.web, or bucket.uploads)", raw)
 	}
 	rawKind := trimmed[:sep]
 	name := strings.TrimSpace(trimmed[sep+1:])
@@ -58,20 +59,25 @@ func ParseTarget(raw string) (Target, error) {
 		return Target{Kind: "pod", Name: name, Canonical: "pod." + name}, nil
 	case "site", "sites":
 		return Target{Kind: "site", Name: name, Canonical: "site." + name}, nil
+	case "bucket", "buckets":
+		return Target{Kind: "bucket", Name: name, Canonical: "bucket." + name}, nil
 	default:
-		return Target{}, fmt.Errorf("invalid target kind %q in %q: expected pod or site", rawKind, raw)
+		return Target{}, fmt.Errorf("invalid target kind %q in %q: expected pod, site, or bucket", rawKind, raw)
 	}
 }
 
-// ExtractResourceSpec extracts a single Pod or Site spec map from cachesail.yaml.
+// ExtractResourceSpec extracts a single Pod, Site, or Bucket spec map from cachesail.yaml.
 func ExtractResourceSpec(rawYAML []byte, kind, name string) (map[string]any, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
 		return nil, fmt.Errorf("parse manifest YAML: %w", err)
 	}
 	header := "pods"
-	if kind == "site" {
+	switch kind {
+	case "site":
 		header = "sites"
+	case "bucket":
+		header = "buckets"
 	}
 	rawSection, ok := doc[header]
 	if !ok {
@@ -443,8 +449,11 @@ func MergeExportedTargets(localPath string, exportedYAML []byte, targets []Targe
 
 	for _, t := range targets {
 		header := "pods"
-		if t.Kind == "site" {
+		switch t.Kind {
+		case "site":
 			header = "sites"
+		case "bucket":
+			header = "buckets"
 		}
 		expSection, ok := exportedDoc[header].(map[string]any)
 		if !ok {
@@ -660,6 +669,86 @@ func WriteSecretFile(filePath string, content []byte) error {
 	}
 	_ = os.Chmod(filePath, 0o600)
 	return nil
+}
+
+// ValidateLocalManifestBuckets validates top-level buckets: definitions locally before API calls.
+func ValidateLocalManifestBuckets(rawYAML []byte) []string {
+	var doc map[string]any
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		return []string{fmt.Sprintf("parse manifest YAML: %v", err)}
+	}
+	if doc == nil {
+		return nil
+	}
+	rawBuckets, exists := doc["buckets"]
+	if !exists || rawBuckets == nil {
+		return nil
+	}
+	bucketsMap, ok := rawBuckets.(map[string]any)
+	if !ok {
+		return []string{"buckets must be a map of bucket names to specifications"}
+	}
+
+	var errs []string
+	for bucketName, rawSpec := range bucketsMap {
+		if !resourceNamePattern.MatchString(bucketName) {
+			errs = append(errs, fmt.Sprintf("buckets.%s: name must match ^[a-z][a-z0-9-]{1,47}$", bucketName))
+		}
+		specMap, ok := rawSpec.(map[string]any)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("buckets.%s must be an object", bucketName))
+			continue
+		}
+		region, _ := specMap["region"].(string)
+		if strings.TrimSpace(region) == "" {
+			errs = append(errs, fmt.Sprintf("buckets.%s.region is required", bucketName))
+		}
+		publicAccess := "none"
+		if rawPA, hasPA := specMap["public_access"]; hasPA {
+			pa, isStr := rawPA.(string)
+			if !isStr || (pa != "none" && pa != "prefixes" && pa != "all") {
+				errs = append(errs, fmt.Sprintf("buckets.%s.public_access must be one of: none, prefixes, all", bucketName))
+			} else {
+				publicAccess = pa
+			}
+		}
+		if publicAccess == "prefixes" {
+			prefixes, ok := specMap["public_prefixes"].([]any)
+			if !ok || len(prefixes) == 0 {
+				errs = append(errs, fmt.Sprintf("buckets.%s.public_prefixes requires at least one prefix when public_access is \"prefixes\"", bucketName))
+			}
+		}
+		if rawMaxAge, hasMaxAge := specMap["cache_control_max_age"]; hasMaxAge {
+			maxAge, ok := rawMaxAge.(int)
+			if !ok || maxAge < 0 || maxAge > 31536000 {
+				errs = append(errs, fmt.Sprintf("buckets.%s.cache_control_max_age must be an integer between 0 and 31536000", bucketName))
+			}
+		}
+		if rawLifecycle, hasLC := specMap["lifecycle"]; hasLC {
+			rules, ok := rawLifecycle.([]any)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("buckets.%s.lifecycle must be a list of {prefix, expire_after_days}", bucketName))
+			} else {
+				for i, rawRule := range rules {
+					ruleMap, ok := rawRule.(map[string]any)
+					if !ok {
+						errs = append(errs, fmt.Sprintf("buckets.%s.lifecycle[%d] must be an object", bucketName, i))
+						continue
+					}
+					prefix, _ := ruleMap["prefix"].(string)
+					if strings.TrimSpace(prefix) == "" {
+						errs = append(errs, fmt.Sprintf("buckets.%s.lifecycle[%d].prefix must not be empty", bucketName, i))
+					}
+					days, ok := ruleMap["expire_after_days"].(int)
+					if !ok || days < 1 || days > 3650 {
+						errs = append(errs, fmt.Sprintf("buckets.%s.lifecycle[%d].expire_after_days must be an integer between 1 and 3650", bucketName, i))
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(errs)
+	return errs
 }
 
 // Colorize wraps text in ANSI color codes when stdout is a TTY and NO_COLOR is unset.
