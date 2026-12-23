@@ -122,6 +122,71 @@ pods:
 	}
 }
 
+func TestValidateLocalManifestDomains(t *testing.T) {
+	validYAML := []byte(`
+version: "1"
+pods:
+  api:
+    domains: ["api.realask.app"]
+sites:
+  web:
+    domains: ["realask.app", "www.realask.app"]
+`)
+	if errs := ValidateLocalManifestDomains(validYAML); len(errs) > 0 {
+		t.Fatalf("expected no domain errors, got: %v", errs)
+	}
+
+	invalidYAML := []byte(`
+version: "1"
+pods:
+  api:
+    domains: ["https://api.realask.app", "*.realask.app", "foo.pods.cachesail.com", "shared.realask.app"]
+sites:
+  web:
+    domains: ["shared.realask.app"]
+`)
+	errs := ValidateLocalManifestDomains(invalidYAML)
+	if len(errs) < 4 {
+		t.Fatalf("expected >=4 domain validation errors, got %d: %v", len(errs), errs)
+	}
+}
+
+func TestValidateLocalManifestObservability(t *testing.T) {
+	validYAML := []byte(`
+version: "1"
+pods:
+  api:
+    observability:
+      logs: true
+      metrics: true
+      traces: false
+sites:
+  web:
+    observability:
+      traces: true
+`)
+	if errs := ValidateLocalManifestObservability(validYAML); len(errs) > 0 {
+		t.Fatalf("expected no observability errors, got: %v", errs)
+	}
+
+	invalidYAML := []byte(`
+version: "1"
+pods:
+  api:
+    observability:
+      logs: "yes"
+      unknown: true
+sites:
+  web:
+    observability:
+      logs: true
+`)
+	errs := ValidateLocalManifestObservability(invalidYAML)
+	if len(errs) != 3 {
+		t.Fatalf("expected 3 observability validation errors, got %d: %v", len(errs), errs)
+	}
+}
+
 func TestExtractResourceSpecResolvesDeployJobSpec(t *testing.T) {
 	raw := []byte(`
 version: "1"

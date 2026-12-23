@@ -19,6 +19,9 @@ var (
 	secretGroupPattern  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
 	secretKeyPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	secretRefPattern    = regexp.MustCompile(`^([a-z][a-z0-9_-]{0,47})/([A-Za-z_][A-Za-z0-9_]*)$`)
+	domainLabelPattern  = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+	domainTLDPattern    = regexp.MustCompile(`^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$`)
+	ipv4Pattern         = regexp.MustCompile(`^\d{1,3}(?:\.\d{1,3}){3}$`)
 	allowedJobActions   = map[string]bool{
 		"source.fetch":     true,
 		"image.build":      true,
@@ -264,6 +267,148 @@ func ValidateLocalManifestJobs(rawYAML []byte) []string {
 
 	sort.Strings(errs)
 	return errs
+}
+
+// ValidateLocalManifestDomains validates optional `domains:` arrays on pods and sites.
+func ValidateLocalManifestDomains(rawYAML []byte) []string {
+	var doc map[string]any
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		return []string{fmt.Sprintf("parse manifest YAML: %v", err)}
+	}
+	if doc == nil {
+		return nil
+	}
+
+	var errs []string
+	owners := make(map[string]string)
+
+	validateSection := func(sectionKey, kindPrefix string) {
+		sectionMap, _ := doc[sectionKey].(map[string]any)
+		for name, rawSpec := range sectionMap {
+			specMap, ok := rawSpec.(map[string]any)
+			if !ok {
+				continue
+			}
+			rawDomains, hasDomains := specMap["domains"]
+			if !hasDomains || rawDomains == nil {
+				continue
+			}
+			domainList, ok := rawDomains.([]any)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("%s.%s.domains must be a list of hostnames", sectionKey, name))
+				continue
+			}
+			if len(domainList) > 10 {
+				errs = append(errs, fmt.Sprintf("%s.%s.domains exceeds maximum of 10 domains per workload", sectionKey, name))
+			}
+			seenInWorkload := make(map[string]bool)
+			for i, rawHost := range domainList {
+				hostStr, isStr := rawHost.(string)
+				if !isStr {
+					errs = append(errs, fmt.Sprintf("%s.%s.domains[%d] must be a hostname string", sectionKey, name, i))
+					continue
+				}
+				host := strings.ToLower(strings.TrimSpace(hostStr))
+				if errMsg := validateBareHostname(host); errMsg != "" {
+					errs = append(errs, fmt.Sprintf("%s.%s.domains[%d] (%q): %s", sectionKey, name, i, hostStr, errMsg))
+					continue
+				}
+				if seenInWorkload[host] {
+					errs = append(errs, fmt.Sprintf("%s.%s.domains[%d]: duplicate domain %q", sectionKey, name, i, host))
+					continue
+				}
+				seenInWorkload[host] = true
+				target := kindPrefix + "." + name
+				if prevOwner, exists := owners[host]; exists {
+					errs = append(errs, fmt.Sprintf("%s.%s.domains: domain %q is already declared on %s", sectionKey, name, host, prevOwner))
+				} else {
+					owners[host] = target
+				}
+			}
+		}
+	}
+
+	validateSection("pods", "pod")
+	validateSection("sites", "site")
+	return errs
+}
+
+// ValidateLocalManifestObservability validates optional `observability:` blocks on pods and sites.
+func ValidateLocalManifestObservability(rawYAML []byte) []string {
+	var doc map[string]any
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		return []string{fmt.Sprintf("parse manifest YAML: %v", err)}
+	}
+	if doc == nil {
+		return nil
+	}
+
+	var errs []string
+	checkSection := func(sectionKey string, allowedKeys map[string]bool) {
+		sectionMap, _ := doc[sectionKey].(map[string]any)
+		for name, rawSpec := range sectionMap {
+			specMap, ok := rawSpec.(map[string]any)
+			if !ok {
+				continue
+			}
+			rawObs, hasObs := specMap["observability"]
+			if !hasObs || rawObs == nil {
+				continue
+			}
+			obsMap, ok := rawObs.(map[string]any)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("%s.%s.observability must be an object", sectionKey, name))
+				continue
+			}
+			for key, val := range obsMap {
+				if !allowedKeys[key] {
+					errs = append(errs, fmt.Sprintf("%s.%s.observability.%s is not supported", sectionKey, name, key))
+					continue
+				}
+				if _, isBool := val.(bool); !isBool {
+					errs = append(errs, fmt.Sprintf("%s.%s.observability.%s must be a boolean (true or false)", sectionKey, name, key))
+				}
+			}
+		}
+	}
+
+	checkSection("pods", map[string]bool{"logs": true, "metrics": true, "traces": true})
+	checkSection("sites", map[string]bool{"traces": true})
+	return errs
+}
+
+func validateBareHostname(host string) string {
+	if host == "" || strings.Contains(host, "://") || strings.ContainsAny(host, "/:?# \t\r\n") {
+		return "enter a bare hostname such as \"api.example.com\" without protocol, port, or path"
+	}
+	if strings.Contains(host, "*") {
+		return "wildcard hostnames are not supported"
+	}
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || len(host) < 4 || len(host) > 253 {
+		return "hostname must be a valid FQDN between 4 and 253 characters"
+	}
+	if ipv4Pattern.MatchString(host) || strings.Contains(host, ":") {
+		return "IP addresses are not allowed as custom domains"
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return "reserved local or internal suffix is not allowed"
+	}
+	if host == "cachesail.com" || strings.HasSuffix(host, ".cachesail.com") {
+		return "hostnames under \"cachesail.com\" are reserved for the platform"
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return "enter a valid fully-qualified hostname"
+	}
+	for _, label := range labels {
+		if !domainLabelPattern.MatchString(label) {
+			return "contains invalid DNS label characters"
+		}
+	}
+	if !domainTLDPattern.MatchString(labels[len(labels)-1]) {
+		return "must end with a valid top-level domain"
+	}
+	return ""
 }
 
 // MergeExportedTargets merges exported YAML resources into an existing local cachesail.yaml when targeting.
