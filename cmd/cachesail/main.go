@@ -471,7 +471,7 @@ func cmdTunnel(args []string) error {
 		return err
 	}
 	if fs.NArg() < 1 || strings.TrimSpace(*service) == "" {
-		return errors.New("usage: cachesail tunnel <pod|app> --service <name> [--port <localPort>] [--remote-port <port>]")
+		return errors.New("usage: cachesail tunnel <pod> --service <name> [--port <localPort>] [--remote-port <port>]")
 	}
 	targetSelector := fs.Arg(0)
 	targetService := strings.TrimSpace(*service)
@@ -484,44 +484,14 @@ func cmdTunnel(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	var (
-		displayName        string
-		resolvedRemotePort int
-		pod                *api.PodPublicView
-	)
-
-	if strings.HasPrefix(targetSelector, "pod.") {
-		pod, err = client.ResolvePod(ctx, creds.ActiveOrg.UUID, targetSelector)
-		if err != nil {
-			return err
-		}
-	} else {
-		if resolvedPod, podErr := client.ResolvePod(ctx, creds.ActiveOrg.UUID, targetSelector); podErr == nil {
-			pod = resolvedPod
-		}
+	pod, err := client.ResolvePod(ctx, creds.ActiveOrg.UUID, targetSelector)
+	if err != nil {
+		return err
 	}
 
-	var app *api.AppView
-	if pod != nil {
-		displayName = pod.Name
-		resolvedRemotePort, err = api.ResolvePodServiceRemotePort(pod, targetService, *remotePort)
-		if err != nil {
-			return err
-		}
-	} else {
-		app, err = client.ResolveApp(ctx, creds.ActiveOrg.UUID, targetSelector)
-		if err != nil {
-			return err
-		}
-		displayName = app.Slug
-		topo, topoErr := client.GetAppTopology(ctx, creds.ActiveOrg.UUID, app.UUID)
-		if topoErr == nil && topo.RuntimeKind == "static_site" {
-			return fmt.Errorf("app %s is a static site (static_gcs) and has no container runtime", app.Slug)
-		}
-		resolvedRemotePort, err = api.ResolveServiceRemotePort(topo, targetService, *remotePort)
-		if err != nil {
-			return err
-		}
+	resolvedRemotePort, err := api.ResolvePodServiceRemotePort(pod, targetService, *remotePort)
+	if err != nil {
+		return err
 	}
 
 	resolvedLocalPort := *localPort
@@ -536,19 +506,13 @@ func cmdTunnel(args []string) error {
 	}
 	defer func() { _ = listener.Close() }()
 
-	fmt.Printf("Requesting tunnel to %s/%s (port %d)...\n", displayName, targetService, resolvedRemotePort)
-	req := api.CreateTunnelRequest{
+	fmt.Printf("Requesting tunnel to %s/%s (port %d)...\n", pod.Name, targetService, resolvedRemotePort)
+	session, err := client.CreatePodTunnel(ctx, creds.ActiveOrg.UUID, pod.UUID, api.CreateTunnelRequest{
 		Mode:           "tcp",
 		Service:        targetService,
 		RemotePort:     &resolvedRemotePort,
 		WakeIfSleeping: !*noWake,
-	}
-	var session *api.TunnelSessionResponse
-	if pod != nil {
-		session, err = client.CreatePodTunnel(ctx, creds.ActiveOrg.UUID, pod.UUID, req)
-	} else {
-		session, err = client.CreateLaneTunnel(ctx, creds.ActiveOrg.UUID, app.UUID, req)
-	}
+	})
 	if err != nil {
 		return err
 	}
@@ -566,7 +530,7 @@ func cmdTunnel(args []string) error {
 				host = *bindHost
 				portStr = strconv.Itoa(resolvedLocalPort)
 			}
-			fmt.Printf("\nTunnel open: %s -> %s / %s:%d\n", listenAddr, displayName, targetService, resolvedRemotePort)
+			fmt.Printf("\nTunnel open: %s -> %s / %s:%d\n", listenAddr, pod.Name, targetService, resolvedRemotePort)
 			fmt.Printf("Connect pgAdmin, DBeaver, TablePlus, psql, or redis-cli to %s:%s\n", host, portStr)
 			fmt.Printf("Idle timeout: %dm | Max session: %dm | Press Ctrl+C to close\n\n", session.IdleTimeoutSeconds/60, session.MaxDurationSeconds/60)
 		},
@@ -583,7 +547,7 @@ func cmdShell(args []string) (int, error) {
 		return 2, err
 	}
 	if fs.NArg() < 1 || strings.TrimSpace(*service) == "" {
-		return 2, errors.New("usage: cachesail shell <pod|app> --service <name>")
+		return 2, errors.New("usage: cachesail shell <pod> --service <name>")
 	}
 	targetSelector := fs.Arg(0)
 	targetService := strings.TrimSpace(*service)
@@ -596,45 +560,20 @@ func cmdShell(args []string) (int, error) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
 
-	var pod *api.PodPublicView
-	if strings.HasPrefix(targetSelector, "pod.") {
-		pod, err = client.ResolvePod(ctx, creds.ActiveOrg.UUID, targetSelector)
-		if err != nil {
-			return 1, err
-		}
-	} else {
-		if resolvedPod, podErr := client.ResolvePod(ctx, creds.ActiveOrg.UUID, targetSelector); podErr == nil {
-			pod = resolvedPod
-		}
-	}
-
-	var app *api.AppView
-	displayName := ""
-	if pod != nil {
-		displayName = pod.Name
-	} else {
-		app, err = client.ResolveApp(ctx, creds.ActiveOrg.UUID, targetSelector)
-		if err != nil {
-			return 1, err
-		}
-		displayName = app.Slug
+	pod, err := client.ResolvePod(ctx, creds.ActiveOrg.UUID, targetSelector)
+	if err != nil {
+		return 1, err
 	}
 
 	cols, rows := shell.InitialSize()
-	fmt.Fprintf(os.Stderr, "Connecting interactive shell to %s/%s...\n", displayName, targetService)
-	req := api.CreateTunnelRequest{
+	fmt.Fprintf(os.Stderr, "Connecting interactive shell to %s/%s...\n", pod.Name, targetService)
+	session, err := client.CreatePodTunnel(ctx, creds.ActiveOrg.UUID, pod.UUID, api.CreateTunnelRequest{
 		Mode:           "shell",
 		Service:        targetService,
 		WakeIfSleeping: !*noWake,
 		Cols:           cols,
 		Rows:           rows,
-	}
-	var session *api.TunnelSessionResponse
-	if pod != nil {
-		session, err = client.CreatePodTunnel(ctx, creds.ActiveOrg.UUID, pod.UUID, req)
-	} else {
-		session, err = client.CreateLaneTunnel(ctx, creds.ActiveOrg.UUID, app.UUID, req)
-	}
+	})
 	if err != nil {
 		return 1, err
 	}
