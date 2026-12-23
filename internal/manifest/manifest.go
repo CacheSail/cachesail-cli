@@ -15,8 +15,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const DefaultPipelinesFilename = "cachesail.pipelines.yaml"
+
 var (
 	secretGroupPattern  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,47}$`)
+	workspacePattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
 	secretKeyPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	secretRefPattern    = regexp.MustCompile(`^([a-z][a-z0-9_-]{0,47})/([A-Za-z_][A-Za-z0-9_]*)$`)
 	domainLabelPattern  = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -425,6 +428,172 @@ func ValidateLocalManifestEdgeShield(rawYAML []byte) []string {
 	checkSection("pods", map[string]bool{"bot_wake_guard": true, "route_allowlist": true})
 	checkSection("sites", map[string]bool{"route_allowlist": true})
 	return errs
+}
+
+// ValidateLocalManifestWorkspace verifies that an optional top-level `workspace:` field matches the active org slug.
+func ValidateLocalManifestWorkspace(rawYAML []byte, activeOrgSlug string) error {
+	var doc map[string]any
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		return fmt.Errorf("parse manifest YAML: %w", err)
+	}
+	if doc == nil {
+		return nil
+	}
+	rawWorkspace, ok := doc["workspace"]
+	if !ok || rawWorkspace == nil {
+		return nil
+	}
+	declared, ok := rawWorkspace.(string)
+	if !ok {
+		return errors.New("manifest field `workspace` must be a string slug")
+	}
+	trimmed := strings.TrimSpace(declared)
+	if !workspacePattern.MatchString(trimmed) {
+		return fmt.Errorf("manifest `workspace` %q must be a lowercase slug (^[a-z0-9][a-z0-9-]{1,62}$)", declared)
+	}
+	if activeOrgSlug != "" && !strings.EqualFold(trimmed, activeOrgSlug) {
+		return fmt.Errorf(
+			"manifest targets workspace %q, but active workspace is %q (switch with: cachesail orgs use %s)",
+			trimmed, activeOrgSlug, trimmed,
+		)
+	}
+	return nil
+}
+
+// LoadAndMergeManifest reads cachesail.yaml and auto-discovers/merges a sibling cachesail.pipelines.yaml (or explicit pipelinesFile).
+func LoadAndMergeManifest(manifestPath string, explicitPipelinesPath string) ([]byte, string, error) {
+	mainRaw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("read %s: %w", manifestPath, err)
+	}
+
+	pipelinesPath := strings.TrimSpace(explicitPipelinesPath)
+	if pipelinesPath != "" {
+		if _, statErr := os.Stat(pipelinesPath); statErr != nil {
+			return nil, "", fmt.Errorf("read pipelines file %s: %w", pipelinesPath, statErr)
+		}
+	} else {
+		candidate := filepath.Join(filepath.Dir(manifestPath), DefaultPipelinesFilename)
+		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
+			pipelinesPath = candidate
+		}
+	}
+
+	if pipelinesPath == "" {
+		return mainRaw, "", nil
+	}
+
+	pipelinesRaw, err := os.ReadFile(pipelinesPath)
+	if err != nil {
+		return nil, "", fmt.Errorf("read %s: %w", pipelinesPath, err)
+	}
+
+	var mainDoc map[string]any
+	if err := yaml.Unmarshal(mainRaw, &mainDoc); err != nil {
+		return nil, "", fmt.Errorf("parse %s: %w", manifestPath, err)
+	}
+	if mainDoc == nil {
+		mainDoc = map[string]any{}
+	}
+
+	var pipeDoc map[string]any
+	if err := yaml.Unmarshal(pipelinesRaw, &pipeDoc); err != nil {
+		return nil, "", fmt.Errorf("parse %s: %w", pipelinesPath, err)
+	}
+	if pipeDoc == nil {
+		return mainRaw, pipelinesPath, nil
+	}
+
+	for key := range pipeDoc {
+		if key != "version" && key != "workspace" && key != "jobs" {
+			return nil, "", fmt.Errorf("%s: unsupported top-level key %q (allowed: version, workspace, jobs)", pipelinesPath, key)
+		}
+	}
+	if rawVer, hasVer := pipeDoc["version"]; hasVer && rawVer != nil {
+		verStr, ok := rawVer.(string)
+		if !ok || verStr != "1" {
+			return nil, "", fmt.Errorf("%s: version must be \"1\"", pipelinesPath)
+		}
+	}
+
+	mainWorkspace, _ := mainDoc["workspace"].(string)
+	pipeWorkspace, hasPipeWorkspace := pipeDoc["workspace"].(string)
+	if hasPipeWorkspace && strings.TrimSpace(pipeWorkspace) != "" {
+		if !workspacePattern.MatchString(strings.TrimSpace(pipeWorkspace)) {
+			return nil, "", fmt.Errorf("%s: workspace %q must be a lowercase slug", pipelinesPath, pipeWorkspace)
+		}
+		if strings.TrimSpace(mainWorkspace) != "" && !strings.EqualFold(strings.TrimSpace(mainWorkspace), strings.TrimSpace(pipeWorkspace)) {
+			return nil, "", fmt.Errorf("workspace mismatch: %s targets %q while %s targets %q", manifestPath, mainWorkspace, pipelinesPath, pipeWorkspace)
+		}
+		if strings.TrimSpace(mainWorkspace) == "" {
+			mainDoc["workspace"] = strings.TrimSpace(pipeWorkspace)
+		}
+	}
+
+	rawPipeJobs, hasPipeJobs := pipeDoc["jobs"]
+	if hasPipeJobs && rawPipeJobs != nil {
+		pipeJobs, ok := rawPipeJobs.(map[string]any)
+		if !ok {
+			return nil, "", fmt.Errorf("%s: jobs must be an object", pipelinesPath)
+		}
+		mainJobs, _ := mainDoc["jobs"].(map[string]any)
+		if mainJobs == nil {
+			mainJobs = map[string]any{}
+		}
+		for jobName, jobSpec := range pipeJobs {
+			if _, exists := mainJobs[jobName]; exists {
+				return nil, "", fmt.Errorf("duplicate job %q defined in both %s and %s", jobName, manifestPath, pipelinesPath)
+			}
+			mainJobs[jobName] = jobSpec
+		}
+		if len(mainJobs) > 0 {
+			mainDoc["jobs"] = mainJobs
+		}
+	}
+
+	merged, err := yaml.Marshal(mainDoc)
+	if err != nil {
+		return nil, "", fmt.Errorf("marshal merged manifest: %w", err)
+	}
+	return merged, pipelinesPath, nil
+}
+
+// SplitManifestForPipelinesFile extracts top-level `jobs:` into a standalone cachesail.pipelines.yaml payload.
+func SplitManifestForPipelinesFile(exportedYAML []byte) (mainYAML []byte, pipelinesYAML []byte, hasJobs bool, err error) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(exportedYAML, &doc); err != nil {
+		return nil, nil, false, fmt.Errorf("parse exported YAML: %w", err)
+	}
+	if doc == nil {
+		return exportedYAML, nil, false, nil
+	}
+	rawJobs, ok := doc["jobs"]
+	if !ok || rawJobs == nil {
+		return exportedYAML, nil, false, nil
+	}
+	jobsMap, ok := rawJobs.(map[string]any)
+	if !ok || len(jobsMap) == 0 {
+		return exportedYAML, nil, false, nil
+	}
+
+	pipeDoc := map[string]any{
+		"version": "1",
+	}
+	if ws, hasWs := doc["workspace"]; hasWs && ws != nil {
+		pipeDoc["workspace"] = ws
+	}
+	pipeDoc["jobs"] = jobsMap
+	delete(doc, "jobs")
+
+	mainOut, err := yaml.Marshal(doc)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	pipeOut, err := yaml.Marshal(pipeDoc)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return mainOut, pipeOut, true, nil
 }
 
 func validateBareHostname(host string) string {

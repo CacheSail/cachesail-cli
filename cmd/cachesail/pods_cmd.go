@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -64,6 +65,7 @@ func cmdValidate(args []string) error {
 	fs := flag.NewFlagSet("validate", flag.ContinueOnError)
 	apiURL := fs.String("api-url", "", "Control Plane API base URL")
 	filePath := fs.String("f", "cachesail.yaml", "Path to cachesail.yaml")
+	pipelinesFile := fs.String("pipelines-file", "", "Optional path to cachesail.pipelines.yaml")
 	var rawTargets multiStringFlag
 	fs.Var(&rawTargets, "target", "Optional resource target (e.g. pod.api, site.web)")
 	if err := fs.Parse(reorderFlagsFirst(args, nil)); err != nil {
@@ -74,9 +76,12 @@ func cmdValidate(args []string) error {
 	if err != nil {
 		return err
 	}
-	rawYAML, err := readManifestFile(*filePath)
+	rawYAML, usedPipelines, err := manifest.LoadAndMergeManifest(*filePath, *pipelinesFile)
 	if err != nil {
 		return err
+	}
+	if usedPipelines != "" {
+		fmt.Printf("%s Merged pipelines from %s\n", manifest.Colorize("36", "→"), usedPipelines)
 	}
 	if jobErrs := manifest.ValidateLocalManifestJobs(rawYAML); len(jobErrs) > 0 {
 		fmt.Printf("%s Manifest jobs validation failed (%d error(s)):\n", manifest.Colorize("31", "✗"), len(jobErrs))
@@ -117,6 +122,9 @@ func cmdValidate(args []string) error {
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
 		return err
+	}
+	if wsErr := manifest.ValidateLocalManifestWorkspace(rawYAML, creds.ActiveOrg.Slug); wsErr != nil {
+		return wsErr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -161,6 +169,7 @@ func cmdDrift(args []string) int {
 	fs := flag.NewFlagSet("drift", flag.ContinueOnError)
 	apiURL := fs.String("api-url", "", "Control Plane API base URL")
 	filePath := fs.String("f", "cachesail.yaml", "Path to cachesail.yaml")
+	pipelinesFile := fs.String("pipelines-file", "", "Optional path to cachesail.pipelines.yaml")
 	var rawTargets multiStringFlag
 	fs.Var(&rawTargets, "target", "Optional resource target (e.g. pod.api, site.web)")
 	if err := fs.Parse(reorderFlagsFirst(args, nil)); err != nil {
@@ -173,7 +182,7 @@ func cmdDrift(args []string) int {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		return 1
 	}
-	rawYAML, err := readManifestFile(*filePath)
+	rawYAML, _, err := manifest.LoadAndMergeManifest(*filePath, *pipelinesFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		return 1
@@ -182,6 +191,10 @@ func cmdDrift(args []string) int {
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		return 1
+	}
+	if wsErr := manifest.ValidateLocalManifestWorkspace(rawYAML, creds.ActiveOrg.Slug); wsErr != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", wsErr)
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -290,6 +303,7 @@ func cmdPlan(args []string) error {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	apiURL := fs.String("api-url", "", "Control Plane API base URL")
 	filePath := fs.String("f", "cachesail.yaml", "Path to cachesail.yaml")
+	pipelinesFile := fs.String("pipelines-file", "", "Optional path to cachesail.pipelines.yaml")
 	var rawTargets multiStringFlag
 	fs.Var(&rawTargets, "target", "Optional resource target (e.g. pod.api, site.web)")
 	if err := fs.Parse(reorderFlagsFirst(args, nil)); err != nil {
@@ -300,9 +314,12 @@ func cmdPlan(args []string) error {
 	if err != nil {
 		return err
 	}
-	rawYAML, err := readManifestFile(*filePath)
+	rawYAML, usedPipelines, err := manifest.LoadAndMergeManifest(*filePath, *pipelinesFile)
 	if err != nil {
 		return err
+	}
+	if usedPipelines != "" {
+		fmt.Printf("%s Merged pipelines from %s\n", manifest.Colorize("36", "→"), usedPipelines)
 	}
 	if jobErrs := manifest.ValidateLocalManifestJobs(rawYAML); len(jobErrs) > 0 {
 		for _, e := range jobErrs {
@@ -338,6 +355,9 @@ func cmdPlan(args []string) error {
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
 		return err
+	}
+	if wsErr := manifest.ValidateLocalManifestWorkspace(rawYAML, creds.ActiveOrg.Slug); wsErr != nil {
+		return wsErr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -361,6 +381,7 @@ func cmdApply(args []string) error {
 	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
 	apiURL := fs.String("api-url", "", "Control Plane API base URL")
 	filePath := fs.String("f", "cachesail.yaml", "Path to cachesail.yaml")
+	pipelinesFile := fs.String("pipelines-file", "", "Optional path to cachesail.pipelines.yaml")
 	autoApprove := fs.Bool("auto-approve", false, "Skip interactive confirmation prompt")
 	deployAfter := fs.Bool("deploy", false, "Trigger deployment immediately after persisting config")
 	noWait := fs.Bool("no-wait", false, "Return immediately after triggering deploy without polling steps")
@@ -376,9 +397,12 @@ func cmdApply(args []string) error {
 	if err != nil {
 		return err
 	}
-	rawYAML, err := readManifestFile(*filePath)
+	rawYAML, usedPipelines, err := manifest.LoadAndMergeManifest(*filePath, *pipelinesFile)
 	if err != nil {
 		return err
+	}
+	if usedPipelines != "" {
+		fmt.Printf("%s Merged pipelines from %s\n", manifest.Colorize("36", "→"), usedPipelines)
 	}
 	if jobErrs := manifest.ValidateLocalManifestJobs(rawYAML); len(jobErrs) > 0 {
 		for _, e := range jobErrs {
@@ -414,6 +438,9 @@ func cmdApply(args []string) error {
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
 		return err
+	}
+	if wsErr := manifest.ValidateLocalManifestWorkspace(rawYAML, creds.ActiveOrg.Slug); wsErr != nil {
+		return wsErr
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -576,6 +603,7 @@ func cmdPull(args []string) error {
 	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
 	apiURL := fs.String("api-url", "", "Control Plane API base URL")
 	outPath := fs.String("o", "cachesail.yaml", "Output path for cachesail.yaml")
+	pipelinesFile := fs.String("pipelines-file", "", "Optional path to cachesail.pipelines.yaml")
 	dryRun := fs.Bool("dry-run", false, "Print exported YAML to stdout without writing")
 	var rawTargets multiStringFlag
 	fs.Var(&rawTargets, "target", "Optional resource target to pull (e.g. pod.api)")
@@ -591,6 +619,11 @@ func cmdPull(args []string) error {
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
 		return err
+	}
+	if existingYAML, _, readErr := manifest.LoadAndMergeManifest(*outPath, *pipelinesFile); readErr == nil {
+		if wsErr := manifest.ValidateLocalManifestWorkspace(existingYAML, creds.ActiveOrg.Slug); wsErr != nil {
+			return wsErr
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -608,13 +641,44 @@ func cmdPull(args []string) error {
 		return err
 	}
 
+	targetPipelinesPath := strings.TrimSpace(*pipelinesFile)
+	if targetPipelinesPath == "" {
+		siblingPath := filepath.Join(filepath.Dir(*outPath), manifest.DefaultPipelinesFilename)
+		if info, statErr := os.Stat(siblingPath); statErr == nil && !info.IsDir() {
+			targetPipelinesPath = siblingPath
+		}
+	}
+
+	var pipeYAML []byte
+	if targetPipelinesPath != "" {
+		splitMain, splitPipe, hasJobs, splitErr := manifest.SplitManifestForPipelinesFile(finalYAML)
+		if splitErr != nil {
+			return splitErr
+		}
+		if hasJobs {
+			finalYAML = splitMain
+			pipeYAML = splitPipe
+		}
+	}
+
 	if *dryRun {
 		fmt.Print(string(finalYAML))
+		if len(pipeYAML) > 0 {
+			fmt.Printf("---\n# %s\n%s", targetPipelinesPath, string(pipeYAML))
+		}
 		return nil
 	}
 
 	if err := os.WriteFile(*outPath, finalYAML, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", *outPath, err)
+	}
+	if len(pipeYAML) > 0 {
+		if err := os.WriteFile(targetPipelinesPath, pipeYAML, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", targetPipelinesPath, err)
+		}
+		fmt.Printf("%s Pulled %d resource(s) from %s into %s (pipelines -> %s).\n",
+			manifest.Colorize("32", "✓"), exported.ResourceCount, exported.OrgSlug, *outPath, targetPipelinesPath)
+		return nil
 	}
 	fmt.Printf("%s Pulled %d resource(s) from %s into %s.\n",
 		manifest.Colorize("32", "✓"), exported.ResourceCount, exported.OrgSlug, *outPath)
@@ -625,6 +689,7 @@ func cmdDeploy(args []string) error {
 	fs := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	apiURL := fs.String("api-url", "", "Control Plane API base URL")
 	filePath := fs.String("f", "cachesail.yaml", "Path to cachesail.yaml")
+	pipelinesFile := fs.String("pipelines-file", "", "Optional path to cachesail.pipelines.yaml")
 	noWait := fs.Bool("no-wait", false, "Trigger deploy and return without waiting for job steps")
 	if err := fs.Parse(reorderFlagsFirst(args, map[string]bool{"no-wait": true})); err != nil {
 		return err
@@ -639,9 +704,12 @@ func cmdDeploy(args []string) error {
 		return err
 	}
 
-	rawYAML, err := readManifestFile(*filePath)
+	rawYAML, usedPipelines, err := manifest.LoadAndMergeManifest(*filePath, *pipelinesFile)
 	if err != nil {
 		return err
+	}
+	if usedPipelines != "" {
+		fmt.Printf("%s Merged pipelines from %s\n", manifest.Colorize("36", "→"), usedPipelines)
 	}
 	if jobErrs := manifest.ValidateLocalManifestJobs(rawYAML); len(jobErrs) > 0 {
 		for _, e := range jobErrs {
@@ -677,6 +745,9 @@ func cmdDeploy(args []string) error {
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
 		return err
+	}
+	if wsErr := manifest.ValidateLocalManifestWorkspace(rawYAML, creds.ActiveOrg.Slug); wsErr != nil {
+		return wsErr
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

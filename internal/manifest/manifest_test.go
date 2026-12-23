@@ -222,6 +222,46 @@ sites:
 	}
 }
 
+func TestValidateLocalManifestWorkspaceAndPipelinesMerge(t *testing.T) {
+	if err := ValidateLocalManifestWorkspace([]byte("version: \"1\"\nworkspace: realask\n"), "realask"); err != nil {
+		t.Fatalf("expected matching workspace to pass, got: %v", err)
+	}
+	if err := ValidateLocalManifestWorkspace([]byte("version: \"1\"\nworkspace: realask\n"), "qa-org"); err == nil {
+		t.Fatal("expected workspace mismatch error")
+	}
+
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "cachesail.yaml")
+	pipePath := filepath.Join(dir, "cachesail.pipelines.yaml")
+	if err := os.WriteFile(mainPath, []byte("version: \"1\"\nworkspace: realask\npods:\n  api:\n    deploy_job: jobs.api-deploy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pipePath, []byte("version: \"1\"\nworkspace: realask\njobs:\n  api-deploy:\n    tasks:\n      fetch:\n        action: source.fetch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	merged, usedPipe, err := LoadAndMergeManifest(mainPath, "")
+	if err != nil {
+		t.Fatalf("expected clean merge, got: %v", err)
+	}
+	if usedPipe != pipePath {
+		t.Fatalf("expected %s, got %s", pipePath, usedPipe)
+	}
+	if !strings.Contains(string(merged), "api-deploy") {
+		t.Fatalf("expected merged YAML to include api-deploy job, got:\n%s", string(merged))
+	}
+
+	splitMain, splitPipe, hasJobs, err := SplitManifestForPipelinesFile(merged)
+	if err != nil || !hasJobs {
+		t.Fatalf("expected split to extract jobs, err=%v hasJobs=%v", err, hasJobs)
+	}
+	hasPipeJobs := strings.HasPrefix(string(splitPipe), "jobs:") || strings.Contains(string(splitPipe), "\njobs:")
+	hasMainJobs := strings.HasPrefix(string(splitMain), "jobs:") || strings.Contains(string(splitMain), "\njobs:")
+	if hasMainJobs || !hasPipeJobs {
+		t.Fatalf("expected jobs moved to pipelines file only\nmain:\n%s\npipe:\n%s", string(splitMain), string(splitPipe))
+	}
+}
+
 func TestExtractResourceSpecResolvesDeployJobSpec(t *testing.T) {
 	raw := []byte(`
 version: "1"
