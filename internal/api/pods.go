@@ -109,6 +109,7 @@ type PodPublicView struct {
 	AppliedSpecHash      *string           `json:"appliedSpecHash"`
 	AppliedReleaseTag    *string           `json:"appliedReleaseTag"`
 	AppliedServiceImages map[string]string `json:"appliedServiceImages"`
+	DesiredSpec          map[string]any    `json:"desiredSpec"`
 }
 
 // SitePublicView mirrors SitePublicView.
@@ -368,4 +369,70 @@ func (c *Client) GetJobTaskLogs(ctx context.Context, orgUUID, runUUID, taskKey s
 		return nil, err
 	}
 	return &out, nil
+}
+
+// CreatePodTunnel requests a single-use Edge WSS ticket from POST /orgs/:orgUuid/pods/:podUuid/tunnel.
+func (c *Client) CreatePodTunnel(
+	ctx context.Context,
+	orgUUID string,
+	podUUID string,
+	req CreateTunnelRequest,
+) (*TunnelSessionResponse, error) {
+	var out TunnelSessionResponse
+	path := fmt.Sprintf("/orgs/%s/pods/%s/tunnel", url.PathEscape(orgUUID), url.PathEscape(podUUID))
+	if err := c.doAuthenticatedJSON(ctx, http.MethodPost, path, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ResolvePod finds a Pod in the active org by `pod.<name>`, `<name>`, or `<uuid>`.
+func (c *Client) ResolvePod(ctx context.Context, orgUUID, selector string) (*PodPublicView, error) {
+	clean := strings.TrimSpace(selector)
+	clean = strings.TrimPrefix(clean, "pod.")
+	if clean == "" {
+		return nil, fmt.Errorf("pod selector cannot be empty")
+	}
+
+	pods, err := c.ListPods(ctx, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range pods {
+		if strings.EqualFold(pods[i].UUID, clean) || strings.EqualFold(pods[i].Name, clean) {
+			return &pods[i], nil
+		}
+	}
+	return nil, fmt.Errorf("pod %q not found in active organisation", selector)
+}
+
+// ResolvePodServiceRemotePort inspects Pod desiredSpec first, falling back to well-known backing-service ports.
+func ResolvePodServiceRemotePort(pod *PodPublicView, service string, explicitRemotePort int) (int, error) {
+	if explicitRemotePort > 0 {
+		return explicitRemotePort, nil
+	}
+	if pod != nil && pod.DesiredSpec != nil {
+		if ingress, ok := pod.DesiredSpec["ingress"].(map[string]any); ok {
+			if svcName, _ := ingress["service"].(string); strings.EqualFold(svcName, service) {
+				if portVal, ok := ingress["port"].(float64); ok && int(portVal) > 0 {
+					return int(portVal), nil
+				}
+			}
+		}
+		if services, ok := pod.DesiredSpec["services"].(map[string]any); ok {
+			for k, rawSvc := range services {
+				if !strings.EqualFold(k, service) {
+					continue
+				}
+				if svcMap, ok := rawSvc.(map[string]any); ok {
+					if ports, ok := svcMap["ports"].([]any); ok && len(ports) > 0 {
+						if portVal, ok := ports[0].(float64); ok && int(portVal) > 0 {
+							return int(portVal), nil
+						}
+					}
+				}
+			}
+		}
+	}
+	return ResolveServiceRemotePort(nil, service, 0)
 }
