@@ -118,6 +118,13 @@ func cmdValidate(args []string) error {
 		}
 		return errors.New("manifest buckets validation failed")
 	}
+	if netErrs := manifest.ValidateLocalManifestPrivateNetwork(rawYAML); len(netErrs) > 0 {
+		fmt.Printf("%s Manifest private_network validation failed (%d error(s)):\n", manifest.Colorize("31", "✗"), len(netErrs))
+		for _, e := range netErrs {
+			fmt.Printf("  - %s\n", e)
+		}
+		return errors.New("manifest private_network validation failed")
+	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
@@ -351,6 +358,12 @@ func cmdPlan(args []string) error {
 		}
 		return errors.New("manifest buckets validation failed")
 	}
+	if netErrs := manifest.ValidateLocalManifestPrivateNetwork(rawYAML); len(netErrs) > 0 {
+		for _, e := range netErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest private_network validation failed")
+	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
@@ -433,6 +446,12 @@ func cmdApply(args []string) error {
 			fmt.Fprintf(os.Stderr, "  - %s\n", e)
 		}
 		return errors.New("manifest buckets validation failed")
+	}
+	if netErrs := manifest.ValidateLocalManifestPrivateNetwork(rawYAML); len(netErrs) > 0 {
+		for _, e := range netErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest private_network validation failed")
 	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
@@ -526,7 +545,7 @@ func cmdApply(args []string) error {
 
 	appliedTargets := make([]api.PlannedResourceItem, 0, len(plan.Resources))
 	for _, res := range plan.Resources {
-		if res.Kind == "bucket" {
+		if res.Kind == "bucket" || res.Kind == "private_network_policy" {
 			continue
 		}
 		if res.Action == "noop" {
@@ -583,6 +602,11 @@ func cmdApply(args []string) error {
 			}
 		}
 		appliedTargets = append(appliedTargets, res)
+	}
+
+	// Phase 2b: Reconcile declarative private_network.policies after pods are created/updated.
+	if err := applyPrivateNetworkPolicies(ctx, client, creds.ActiveOrg.UUID, rawYAML, plan.Resources); err != nil {
+		return err
 	}
 
 	if *deployAfter && len(appliedTargets) > 0 {
@@ -741,6 +765,12 @@ func cmdDeploy(args []string) error {
 		}
 		return errors.New("manifest buckets validation failed")
 	}
+	if netErrs := manifest.ValidateLocalManifestPrivateNetwork(rawYAML); len(netErrs) > 0 {
+		for _, e := range netErrs {
+			fmt.Fprintf(os.Stderr, "  - %s\n", e)
+		}
+		return errors.New("manifest private_network validation failed")
+	}
 
 	client, creds, err := requireAuthenticatedClient(*apiURL)
 	if err != nil {
@@ -849,7 +879,26 @@ func triggerAndWaitDeploy(
 }
 
 func cmdPods(args []string) error {
-	fs := flag.NewFlagSet("pods", flag.ContinueOnError)
+	if len(args) > 0 {
+		switch args[0] {
+		case "create":
+			return cmdPodsCreate(args[1:])
+		case "list", "ls":
+			return cmdPodsList(args[1:])
+		case "-h", "--help", "help":
+			printPodsUsage()
+			return nil
+		default:
+			if !strings.HasPrefix(args[0], "-") {
+				return fmt.Errorf("unknown pods subcommand %q (expected list or create)", args[0])
+			}
+		}
+	}
+	return cmdPodsList(args)
+}
+
+func cmdPodsList(args []string) error {
+	fs := flag.NewFlagSet("pods list", flag.ContinueOnError)
 	apiURL := fs.String("api-url", "", "Control Plane API base URL")
 	if err := fs.Parse(reorderFlagsFirst(args, nil)); err != nil {
 		return err

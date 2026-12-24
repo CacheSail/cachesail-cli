@@ -86,6 +86,10 @@ func runCLI(args []string) int {
 		err = cmdDelete(rest)
 	case "pods":
 		err = cmdPods(rest)
+	case "volumes":
+		err = cmdVolumes(rest)
+	case "private-network", "net", "network":
+		err = cmdPrivateNetwork(rest)
 	case "sites":
 		err = cmdSites(rest)
 	case "repos":
@@ -126,7 +130,11 @@ Declarative Pods, Sites & Secrets:
   pull [-o cachesail.yaml]          Download canonical remote state into cachesail.yaml
   deploy <pod.name|site.name>       Deploy a target (blocks if drifted or missing secrets)
   delete <pod.name|site.name>       Decommission a Pod or Site (async VM/disk/CDN cleanup)
-  pods                              List Pods in the active organisation
+  pods [list|create]                List Pods or create/deploy a Pod imperatively via CLI flags
+  volumes [list|delete|migrate|migrations]
+                                    Inspect Pod persistent volumes & run Pod-to-Pod migrations
+  private-network (net) [policies|links]
+                                    Manage zero-trust Private Access Policies and Links
   sites                             List Sites in the active organisation
   repos [list|add|verify|rotate-key|delete]
                                     Connect, verify, rotate keys, or remove Git repositories

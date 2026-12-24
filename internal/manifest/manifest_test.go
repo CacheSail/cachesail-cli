@@ -472,3 +472,54 @@ buckets:
 		t.Fatalf("expected multiple validation errors, got %v", errs)
 	}
 }
+
+func TestValidateAndExtractPrivateNetworkPolicies(t *testing.T) {
+	validYAML := []byte(`version: "1"
+private_network:
+  policies:
+    backend-net:
+      description: Allow API to broker and database
+      enabled: true
+      links:
+        - source: pods.api
+          target: pods.broker
+          ports: [5672, 15672]
+          protocol: tcp
+          auto_wake: true
+        - source: pod.api
+          target: database.main-db
+          auto_wake: false
+`)
+	if errs := ValidateLocalManifestPrivateNetwork(validYAML); len(errs) != 0 {
+		t.Fatalf("expected no validation errors, got %v", errs)
+	}
+
+	extracted, err := ExtractPrivateNetworkPolicySpec(validYAML, "backend-net")
+	if err != nil {
+		t.Fatalf("ExtractPrivateNetworkPolicySpec failed: %v", err)
+	}
+	if extracted.Name != "backend-net" || !extracted.Enabled || len(extracted.Links) != 3 {
+		t.Fatalf("unexpected extracted policy: %+v", extracted)
+	}
+	if *extracted.Links[0].Port != 5672 || *extracted.Links[1].Port != 15672 {
+		t.Fatalf("unexpected expanded ports: %+v", extracted.Links)
+	}
+	if extracted.Links[2].TargetKind != "database" || extracted.Links[2].AutoWakeTarget {
+		t.Fatalf("unexpected db link: %+v", extracted.Links[2])
+	}
+
+	invalidYAML := []byte(`version: "1"
+private_network:
+  policies:
+    bad-net:
+      links:
+        - source: pods.api
+          target: pods.api
+          port: 8080
+        - source: pods.api
+          target: pods.worker
+`)
+	if errs := ValidateLocalManifestPrivateNetwork(invalidYAML); len(errs) < 2 {
+		t.Fatalf("expected >= 2 validation errors, got %v", errs)
+	}
+}

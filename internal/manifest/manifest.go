@@ -44,12 +44,12 @@ type Target struct {
 	Canonical string
 }
 
-// ParseTarget normalizes pod.<name>, site.<name>, bucket.<name>, and plural/slash forms.
+// ParseTarget normalizes pod.<name>, site.<name>, bucket.<name>, policy.<name>, and plural/slash forms.
 func ParseTarget(raw string) (Target, error) {
 	trimmed := strings.ToLower(strings.TrimSpace(raw))
 	sep := strings.IndexAny(trimmed, "./")
 	if sep <= 0 {
-		return Target{}, fmt.Errorf("invalid target %q: use <pod|site|bucket>.<name> (e.g. pod.api, site.web, or bucket.uploads)", raw)
+		return Target{}, fmt.Errorf("invalid target %q: use <pod|site|bucket|policy>.<name> (e.g. pod.api, site.web, bucket.uploads, or policy.backend-net)", raw)
 	}
 	rawKind := trimmed[:sep]
 	name := strings.TrimSpace(trimmed[sep+1:])
@@ -64,8 +64,10 @@ func ParseTarget(raw string) (Target, error) {
 		return Target{Kind: "site", Name: name, Canonical: "site." + name}, nil
 	case "bucket", "buckets":
 		return Target{Kind: "bucket", Name: name, Canonical: "bucket." + name}, nil
+	case "policy", "policies", "private_network_policy":
+		return Target{Kind: "private_network_policy", Name: name, Canonical: "policy." + name}, nil
 	default:
-		return Target{}, fmt.Errorf("invalid target kind %q in %q: expected pod, site, or bucket", rawKind, raw)
+		return Target{}, fmt.Errorf("invalid target kind %q in %q: expected pod, site, bucket, or policy", rawKind, raw)
 	}
 }
 
@@ -661,6 +663,32 @@ func MergeExportedTargets(localPath string, exportedYAML []byte, targets []Targe
 	}
 
 	for _, t := range targets {
+		if t.Kind == "private_network_policy" {
+			expNet, ok := exportedDoc["private_network"].(map[string]any)
+			if !ok {
+				continue
+			}
+			expPolicies, ok := expNet["policies"].(map[string]any)
+			if !ok {
+				continue
+			}
+			expSpec, ok := expPolicies[t.Name]
+			if !ok {
+				continue
+			}
+			localNet, ok := localDoc["private_network"].(map[string]any)
+			if !ok || localNet == nil {
+				localNet = map[string]any{}
+				localDoc["private_network"] = localNet
+			}
+			localPolicies, ok := localNet["policies"].(map[string]any)
+			if !ok || localPolicies == nil {
+				localPolicies = map[string]any{}
+				localNet["policies"] = localPolicies
+			}
+			localPolicies[t.Name] = expSpec
+			continue
+		}
 		header := "pods"
 		switch t.Kind {
 		case "site":
@@ -962,6 +990,277 @@ func ValidateLocalManifestBuckets(rawYAML []byte) []string {
 	}
 	sort.Strings(errs)
 	return errs
+}
+
+// NormalizedPrivateNetworkLink represents an expanded, canonical private link from cachesail.yaml.
+type NormalizedPrivateNetworkLink struct {
+	SourceKind     string
+	SourceName     string
+	TargetKind     string
+	TargetName     string
+	Port           *int
+	Protocol       string
+	AutoWakeTarget bool
+}
+
+// NormalizedPrivateNetworkPolicy represents a parsed private_network.policies.<name> entry.
+type NormalizedPrivateNetworkPolicy struct {
+	Name        string
+	Description *string
+	Enabled     bool
+	Links       []NormalizedPrivateNetworkLink
+}
+
+// ParsePrivateNetworkResourceRef parses pods.<name> or databases.<name> (accepting singular/plural).
+func ParsePrivateNetworkResourceRef(raw string) (kind string, name string, canonical string, err error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	dot := strings.IndexByte(trimmed, '.')
+	if dot <= 0 {
+		return "", "", "", fmt.Errorf("invalid resource reference %q (expected pods.<name> or databases.<name>)", raw)
+	}
+	rawKind := trimmed[:dot]
+	resName := strings.TrimSpace(trimmed[dot+1:])
+	if !resourceNamePattern.MatchString(resName) {
+		return "", "", "", fmt.Errorf("invalid resource name %q in %q", resName, raw)
+	}
+	switch rawKind {
+	case "pod", "pods":
+		return "pod", resName, "pods." + resName, nil
+	case "database", "databases":
+		return "database", resName, "databases." + resName, nil
+	default:
+		return "", "", "", fmt.Errorf("unsupported resource kind %q in %q (expected pods or databases)", rawKind, raw)
+	}
+}
+
+// ValidateLocalManifestPrivateNetwork validates top-level private_network.policies definitions locally.
+func ValidateLocalManifestPrivateNetwork(rawYAML []byte) []string {
+	var doc map[string]any
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		return []string{fmt.Sprintf("parse manifest YAML: %v", err)}
+	}
+	if doc == nil {
+		return nil
+	}
+	rawNet, exists := doc["private_network"]
+	if !exists || rawNet == nil {
+		return nil
+	}
+	netMap, ok := rawNet.(map[string]any)
+	if !ok {
+		return []string{"private_network must be an object"}
+	}
+	rawPolicies, hasPolicies := netMap["policies"]
+	if !hasPolicies || rawPolicies == nil {
+		return nil
+	}
+	policiesMap, ok := rawPolicies.(map[string]any)
+	if !ok {
+		return []string{"private_network.policies must be a map of policy names to specifications"}
+	}
+
+	var errs []string
+	for policyName, rawSpec := range policiesMap {
+		if !resourceNamePattern.MatchString(policyName) {
+			errs = append(errs, fmt.Sprintf("private_network.policies.%s: name must match ^[a-z][a-z0-9-]{1,47}$", policyName))
+		}
+		specMap, ok := rawSpec.(map[string]any)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("private_network.policies.%s must be an object", policyName))
+			continue
+		}
+		if rawEnabled, hasEnabled := specMap["enabled"]; hasEnabled && rawEnabled != nil {
+			if _, isBool := rawEnabled.(bool); !isBool {
+				errs = append(errs, fmt.Sprintf("private_network.policies.%s.enabled must be a boolean", policyName))
+			}
+		}
+		rawLinks, hasLinks := specMap["links"]
+		if !hasLinks || rawLinks == nil {
+			errs = append(errs, fmt.Sprintf("private_network.policies.%s.links is required", policyName))
+			continue
+		}
+		linksList, ok := rawLinks.([]any)
+		if !ok {
+			errs = append(errs, fmt.Sprintf("private_network.policies.%s.links must be a list", policyName))
+			continue
+		}
+		seenTuples := make(map[string]bool)
+		for i, rawLink := range linksList {
+			linkPath := fmt.Sprintf("private_network.policies.%s.links[%d]", policyName, i)
+			linkMap, ok := rawLink.(map[string]any)
+			if !ok {
+				errs = append(errs, fmt.Sprintf("%s must be an object", linkPath))
+				continue
+			}
+			srcRaw, _ := linkMap["source"].(string)
+			dstRaw, _ := linkMap["target"].(string)
+			srcKind, _, srcCanon, srcErr := ParsePrivateNetworkResourceRef(srcRaw)
+			if srcErr != nil || srcKind != "pod" {
+				errs = append(errs, fmt.Sprintf("%s.source (%q) must reference a Pod as pods.<name>", linkPath, srcRaw))
+			}
+			dstKind, _, dstCanon, dstErr := ParsePrivateNetworkResourceRef(dstRaw)
+			if dstErr != nil {
+				errs = append(errs, fmt.Sprintf("%s.target (%q) must reference pods.<name> or databases.<name>", linkPath, dstRaw))
+			}
+			if srcErr == nil && dstErr == nil && srcCanon == dstCanon {
+				errs = append(errs, fmt.Sprintf("%s: source and target cannot be the same resource (%s)", linkPath, srcCanon))
+			}
+			if rawProto, hasProto := linkMap["protocol"]; hasProto && rawProto != nil {
+				if proto, ok := rawProto.(string); !ok || proto != "tcp" {
+					errs = append(errs, fmt.Sprintf("%s.protocol must be \"tcp\"", linkPath))
+				}
+			}
+			_, hasPort := linkMap["port"]
+			_, hasPorts := linkMap["ports"]
+			if hasPort && hasPorts {
+				errs = append(errs, fmt.Sprintf("%s: specify either port or ports, not both", linkPath))
+				continue
+			}
+			if dstKind == "pod" && !hasPort && !hasPorts {
+				errs = append(errs, fmt.Sprintf("%s: pod target %s requires port or ports", linkPath, dstCanon))
+				continue
+			}
+			var ports []string
+			if hasPort {
+				p, ok := linkMap["port"].(int)
+				if !ok || p < 1 || p > 65535 {
+					errs = append(errs, fmt.Sprintf("%s.port must be an integer between 1 and 65535", linkPath))
+				} else {
+					ports = append(ports, fmt.Sprintf("%d", p))
+				}
+			} else if hasPorts {
+				rawPorts, ok := linkMap["ports"].([]any)
+				if !ok || len(rawPorts) == 0 {
+					errs = append(errs, fmt.Sprintf("%s.ports must be a non-empty list of integers", linkPath))
+				} else {
+					for j, rp := range rawPorts {
+						p, ok := rp.(int)
+						if !ok || p < 1 || p > 65535 {
+							errs = append(errs, fmt.Sprintf("%s.ports[%d] must be an integer between 1 and 65535", linkPath, j))
+						} else {
+							ports = append(ports, fmt.Sprintf("%d", p))
+						}
+					}
+				}
+			} else {
+				ports = append(ports, "default")
+			}
+			if srcErr == nil && dstErr == nil {
+				for _, p := range ports {
+					tupleKey := srcCanon + "|" + dstCanon + "|" + p
+					if seenTuples[tupleKey] {
+						errs = append(errs, fmt.Sprintf("%s: duplicate link %s -> %s (%s)", linkPath, srcCanon, dstCanon, p))
+					}
+					seenTuples[tupleKey] = true
+				}
+			}
+		}
+	}
+	sort.Strings(errs)
+	return errs
+}
+
+// ExtractPrivateNetworkPolicySpec parses and expands a single private_network.policies.<name> entry.
+func ExtractPrivateNetworkPolicySpec(rawYAML []byte, name string) (*NormalizedPrivateNetworkPolicy, error) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		return nil, fmt.Errorf("parse manifest YAML: %w", err)
+	}
+	netMap, ok := doc["private_network"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("manifest does not declare \"private_network\"")
+	}
+	policiesMap, ok := netMap["policies"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("manifest does not declare \"private_network.policies\"")
+	}
+	rawSpec, ok := policiesMap[name]
+	if !ok {
+		return nil, fmt.Errorf("private_network.policies.%s not found in manifest", name)
+	}
+	specMap, ok := rawSpec.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("private_network.policies.%s must be an object", name)
+	}
+
+	out := &NormalizedPrivateNetworkPolicy{
+		Name:    name,
+		Enabled: true,
+	}
+	if desc, ok := specMap["description"].(string); ok {
+		trimmed := strings.TrimSpace(desc)
+		if trimmed != "" {
+			out.Description = &trimmed
+		}
+	}
+	if enabled, ok := specMap["enabled"].(bool); ok {
+		out.Enabled = enabled
+	}
+
+	rawLinks, _ := specMap["links"].([]any)
+	for _, rl := range rawLinks {
+		linkMap, ok := rl.(map[string]any)
+		if !ok {
+			continue
+		}
+		srcRaw, _ := linkMap["source"].(string)
+		dstRaw, _ := linkMap["target"].(string)
+		srcKind, srcName, _, err := ParsePrivateNetworkResourceRef(srcRaw)
+		if err != nil {
+			return nil, err
+		}
+		dstKind, dstName, _, err := ParsePrivateNetworkResourceRef(dstRaw)
+		if err != nil {
+			return nil, err
+		}
+		autoWake := true
+		if aw, ok := linkMap["auto_wake"].(bool); ok {
+			autoWake = aw
+		}
+		proto := "tcp"
+		if p, ok := linkMap["protocol"].(string); ok && p != "" {
+			proto = p
+		}
+
+		if portInt, ok := linkMap["port"].(int); ok {
+			p := portInt
+			out.Links = append(out.Links, NormalizedPrivateNetworkLink{
+				SourceKind:     srcKind,
+				SourceName:     srcName,
+				TargetKind:     dstKind,
+				TargetName:     dstName,
+				Port:           &p,
+				Protocol:       proto,
+				AutoWakeTarget: autoWake,
+			})
+		} else if rawPorts, ok := linkMap["ports"].([]any); ok {
+			for _, rp := range rawPorts {
+				if portInt, ok := rp.(int); ok {
+					p := portInt
+					out.Links = append(out.Links, NormalizedPrivateNetworkLink{
+						SourceKind:     srcKind,
+						SourceName:     srcName,
+						TargetKind:     dstKind,
+						TargetName:     dstName,
+						Port:           &p,
+						Protocol:       proto,
+						AutoWakeTarget: autoWake,
+					})
+				}
+			}
+		} else {
+			out.Links = append(out.Links, NormalizedPrivateNetworkLink{
+				SourceKind:     srcKind,
+				SourceName:     srcName,
+				TargetKind:     dstKind,
+				TargetName:     dstName,
+				Port:           nil,
+				Protocol:       proto,
+				AutoWakeTarget: autoWake,
+			})
+		}
+	}
+	return out, nil
 }
 
 // Colorize wraps text in ANSI color codes when stdout is a TTY and NO_COLOR is unset.

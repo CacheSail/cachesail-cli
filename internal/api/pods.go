@@ -17,11 +17,12 @@ type ManifestValidationIssue struct {
 
 // ManifestValidationResult mirrors POST /orgs/:orgUuid/manifests/validate.
 type ManifestValidationResult struct {
-	Valid        bool                      `json:"valid"`
-	Issues       []ManifestValidationIssue `json:"issues"`
-	PodHashes    map[string]string         `json:"podHashes"`
-	SiteHashes   map[string]string         `json:"siteHashes"`
-	BucketHashes map[string]string         `json:"bucketHashes"`
+	Valid               bool                      `json:"valid"`
+	Issues              []ManifestValidationIssue `json:"issues"`
+	PodHashes           map[string]string         `json:"podHashes"`
+	SiteHashes          map[string]string         `json:"siteHashes"`
+	BucketHashes        map[string]string         `json:"bucketHashes"`
+	PrivatePolicyHashes map[string]string         `json:"privatePolicyHashes"`
 }
 
 // SpecDiffChange mirrors SpecDiffChange.
@@ -89,27 +90,37 @@ type ExportManifestResult struct {
 	ResourceCount int    `json:"resourceCount"`
 }
 
+// PodExtensionView mirrors PodExtensionProjection.
+type PodExtensionView struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
+	Version  string `json:"version"`
+	Status   string `json:"status"`
+}
+
 // PodPublicView mirrors PodPublicView.
 type PodPublicView struct {
-	UUID                 string            `json:"uuid"`
-	Name                 string            `json:"name"`
-	Mode                 string            `json:"mode"`
-	Visibility           string            `json:"visibility"`
-	Region               string            `json:"region"`
-	ComputeTier          string            `json:"computeTier"`
-	SourceMode           string            `json:"sourceMode"`
-	Status               string            `json:"status"`
-	PublicHostname       *string           `json:"publicHostname"`
-	HasPendingChanges    bool              `json:"hasPendingChanges"`
-	MissingSecrets       []string          `json:"missingSecrets"`
-	GitRepositoryUUID    *string           `json:"gitRepositoryUuid"`
-	GitRepoURL           *string           `json:"gitRepoUrl"`
-	GitBranch            *string           `json:"gitBranch"`
-	DesiredSpecHash      string            `json:"desiredSpecHash"`
-	AppliedSpecHash      *string           `json:"appliedSpecHash"`
-	AppliedReleaseTag    *string           `json:"appliedReleaseTag"`
-	AppliedServiceImages map[string]string `json:"appliedServiceImages"`
-	DesiredSpec          map[string]any    `json:"desiredSpec"`
+	UUID                 string             `json:"uuid"`
+	Name                 string             `json:"name"`
+	Mode                 string             `json:"mode"`
+	Visibility           string             `json:"visibility"`
+	Region               string             `json:"region"`
+	ComputeTier          string             `json:"computeTier"`
+	SourceMode           string             `json:"sourceMode"`
+	Status               string             `json:"status"`
+	PublicHostname       *string            `json:"publicHostname"`
+	HasPendingChanges    bool               `json:"hasPendingChanges"`
+	MissingSecrets       []string           `json:"missingSecrets"`
+	GitRepositoryUUID    *string            `json:"gitRepositoryUuid"`
+	GitRepoURL           *string            `json:"gitRepoUrl"`
+	GitBranch            *string            `json:"gitBranch"`
+	DesiredSpecHash      string             `json:"desiredSpecHash"`
+	AppliedSpecHash      *string            `json:"appliedSpecHash"`
+	AppliedReleaseTag    *string            `json:"appliedReleaseTag"`
+	AppliedServiceImages map[string]string  `json:"appliedServiceImages"`
+	DesiredSpec          map[string]any     `json:"desiredSpec"`
+	Extensions           []PodExtensionView `json:"extensions"`
 }
 
 // SitePublicView mirrors SitePublicView.
