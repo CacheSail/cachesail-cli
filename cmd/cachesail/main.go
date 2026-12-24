@@ -92,6 +92,8 @@ func runCLI(args []string) int {
 		err = cmdPrivateNetwork(rest)
 	case "sites":
 		err = cmdSites(rest)
+	case "domains", "domain":
+		err = cmdDomains(rest)
 	case "repos":
 		err = cmdRepos(rest)
 	case "secrets":
@@ -136,6 +138,7 @@ Declarative Pods, Sites & Secrets:
   private-network (net) [policies|links]
                                     Manage zero-trust Private Access Policies and Links
   sites                             List Sites in the active organisation
+  domains [list|attach|detach]      List or reassign custom domains to Pods or Sites
   repos [list|add|verify|rotate-key|delete]
                                     Connect, verify, rotate keys, or remove Git repositories
   secrets <validate|push|list|pull> Manage Workspace Secrets (cachesail.secrets.yaml)
